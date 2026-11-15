@@ -1,0 +1,50 @@
+# Habi panel — Home Assistant integration
+
+The Home Assistant side of the Habi panel: a custom integration that
+pairs Waveshare ESP32-P4 touch panels over a per-panel
+token-authenticated WebSocket session, and the WYSIWYG editor for
+composing each panel's screens from a fixed component library.
+
+- Design: [`docs/ha-integration.md`](docs/ha-integration.md)
+- The panel firmware (sibling repo `habi-panel`) holds the other half of
+  the same design: `docs/panel-firmware.md`
+
+## Current scope
+
+The integration can pair a panel, issue its dedicated Home Assistant
+credentials, authenticate its WebSocket session, and track the panel's
+reported health and applied layout revision. Entity state, commands, and
+layout delivery are planned follow-on phases.
+
+## Install
+
+### Via HACS
+
+1. In HACS, open **Custom repositories** and add this repository's URL.
+2. Under **Integrations**, install **Habi Panel**, then restart Home
+   Assistant.
+
+### Manually
+
+1. Copy `custom_components/habi_panel` into the Home Assistant configuration
+   directory as `custom_components/habi_panel`.
+2. Restart Home Assistant.
+
+Then, either way:
+
+3. Open **Settings → Devices & services → Add integration** and select
+   **Habi Panel**.
+4. Enter the panel's address (shown on its onboarding screen) and a
+   Home Assistant URL reachable from the panel (normally its LAN URL),
+   then the 6-digit PIN the panel displays.
+
+The panel onboarding HTTP endpoint must be reachable from Home Assistant while
+pairing. Access tokens are delivered directly to the panel and are never stored
+in the integration's config entry.
+
+## Development
+
+```bash
+.venv/bin/ruff check .
+.venv/bin/pytest
+```

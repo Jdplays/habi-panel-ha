@@ -1,0 +1,31 @@
+{
+  "config": {
+    "title": "Habi Panel",
+    "step": {
+      "user": {
+        "title": "Pair a panel manually",
+        "description": "Normally Habi Panel appears automatically under discovered devices.",
+        "data": {"name": "Name", "panel_url": "Panel address", "ha_url": "Home Assistant address"}
+      },
+      "zeroconf_confirm": {
+        "title": "Connect to {name}",
+        "description": "Press Connect to show a one-time PIN on the panel.",
+        "data": {"name": "Name", "ha_url": "Home Assistant address"}
+      },
+      "pin": {
+        "title": "Enter the PIN shown on the panel",
+        "description": "The PIN expires after five minutes.",
+        "data": {"pin": "Pairing PIN"}
+      }
+    },
+    "error": {
+      "invalid_url": "That address does not look like an http(s) address.",
+      "invalid_pin": "The panel rejected that PIN.",
+      "challenge_expired": "The PIN expired. Start pairing again.",
+      "too_many_attempts": "Too many incorrect PIN attempts. Start pairing again.",
+      "panel_unreachable": "Could not reach the panel on the local network.",
+      "token_delivery_failed": "The panel refused its credentials. Start pairing again."
+    },
+    "abort": {"already_configured": "This panel is already paired with Home Assistant."}
+  }
+}

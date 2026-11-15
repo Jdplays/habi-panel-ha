@@ -1,0 +1,30 @@
+[project]
+name = "habi-panel-ha"
+version = "0.1.0"
+description = "Home Assistant custom integration for Habi ESP32-P4 touch panels"
+requires-python = ">=3.14"
+
+[tool.ruff]
+line-length = 88
+target-version = "py314"
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "W",
+    "I",
+    "UP",
+    "B",
+    "RUF",
+]
+
+[tool.ruff.lint.isort]
+# `fake_panel` is a top-level test helper (tests/ has no __init__.py);
+# ruff's default first-party heuristic (dirs under the project root)
+# does not see it.
+known-first-party = ["custom_components", "fake_panel"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

@@ -1,0 +1,49 @@
+{
+  "config": {
+    "title": "Habi Panel",
+    "step": {
+      "user": {
+        "title": "Pair a panel",
+        "description": "Enter the panel's address (shown on its onboarding screen) and the address the panel should use to reach this Home Assistant instance. The panel will then display a PIN — you enter it in the next step.",
+        "data": {
+          "name": "Name",
+          "panel_url": "Panel address",
+          "ha_url": "Home Assistant address"
+        },
+        "data_description": {
+          "panel_url": "The address shown on the panel, e.g. http://192.168.1.42. The scheme is added automatically if you leave it off.",
+          "ha_url": "The address the panel will connect to, e.g. http://192.168.1.10:8123. Use a LAN address — the panel talks to Home Assistant directly."
+        }
+      },
+      "zeroconf_confirm": {
+        "title": "Pair {name}?",
+        "description": "{name} announced itself on the network. Confirm its name and the address it should use to reach this Home Assistant instance, then enter the PIN it displays.",
+        "data": {
+          "name": "Name",
+          "ha_url": "Home Assistant address"
+        },
+        "data_description": {
+          "ha_url": "The address the panel will connect to, e.g. http://192.168.1.10:8123. Use a LAN address — the panel talks to Home Assistant directly."
+        }
+      },
+      "pin": {
+        "title": "Enter the PIN",
+        "description": "The panel's onboarding screen shows a 6-digit PIN, displayed as XXX XXX. Enter it here to confirm pairing.",
+        "data": {
+          "pin": "PIN"
+        }
+      }
+    },
+    "error": {
+      "invalid_url": "That address does not look like an http(s) address.",
+      "panel_unreachable": "Could not reach the panel. Check its address and that it is connected to the network.",
+      "invalid_pin": "The panel rejected the PIN. Check that you entered all six digits exactly as shown.",
+      "challenge_expired": "The PIN has expired. Restart pairing from Home Assistant so the panel displays a fresh PIN.",
+      "too_many_attempts": "Too many incorrect PINs — the panel has locked this challenge. Restart pairing from Home Assistant to have it display a fresh PIN.",
+      "token_delivery_failed": "The panel refused the token — it may have left onboarding. Re-open the panel's setup screen and try again."
+    },
+    "abort": {
+      "already_configured": "This panel is already paired with Home Assistant."
+    }
+  }
+}
