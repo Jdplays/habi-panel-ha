@@ -27,7 +27,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-import probatio
+import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import __version__ as HA_VERSION
@@ -52,20 +52,20 @@ _LOGGER = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 HELLO_SCHEMA: Any = {
-    probatio.Required("type"): const.TYPE_HELLO,
-    probatio.Required("device"): cv.string,  # the panel's UUID
-    probatio.Optional("fw_version"): cv.string,
-    probatio.Optional("caps"): [cv.string],  # e.g. "media" (later phases)
+    vol.Required("type"): const.TYPE_HELLO,
+    vol.Required("device"): cv.string,  # the panel's UUID
+    vol.Optional("fw_version"): cv.string,
+    vol.Optional("caps"): [cv.string],  # e.g. "media" (later phases)
 }
 
 STATUS_SCHEMA: Any = {
-    probatio.Required("type"): const.TYPE_STATUS,
-    probatio.Optional("applied_revision"): probatio.Any(None, cv.positive_int),
-    probatio.Optional("health"): cv.string,  # "ok" | "degraded" | "safe_mode"
-    probatio.Optional("last_validation_error"): cv.string,
+    vol.Required("type"): const.TYPE_STATUS,
+    vol.Optional("applied_revision"): vol.Any(None, cv.positive_int),
+    vol.Optional("health"): cv.string,  # "ok" | "degraded" | "safe_mode"
+    vol.Optional("last_validation_error"): cv.string,
 }
 
-UNPAIR_SCHEMA: Any = {probatio.Required("type"): const.TYPE_UNPAIR}
+UNPAIR_SCHEMA: Any = {vol.Required("type"): const.TYPE_UNPAIR}
 
 
 @websocket_api.ws_require_user(only_system_user=True)
