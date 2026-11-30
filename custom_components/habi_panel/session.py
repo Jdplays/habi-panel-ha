@@ -510,7 +510,11 @@ class SessionManager:
                 "toggle",
                 {"entity_id": entity_id},
                 blocking=True,
-                context=connection.context(msg),
+                # Do not use connection.context(msg): that carries the
+                # panel's system user, whose empty entity policy makes the
+                # target service raise Unauthorized. The panel is already
+                # authenticated and the target was chosen by an admin in
+                # the integration options, so this is an integration call.
             )
         except HomeAssistantError as err:
             connection.send_error(

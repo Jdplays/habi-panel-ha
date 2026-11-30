@@ -183,6 +183,9 @@ async def test_test_command_toggles_the_configured_entity(
     assert response["type"] == "result"
     assert response["success"] is True, response
     assert [call.data["entity_id"] for call in calls] == ["input_boolean.lamp"]
+    # The test command runs as the integration, not as the panel's
+    # system user (which has no entity permissions).
+    assert calls[0].context.user_id is None
     await conn.close()
 
 
