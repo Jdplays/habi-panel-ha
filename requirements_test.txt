@@ -1,0 +1,7 @@
+# Test/dev tooling only — the integration itself has no runtime
+# requirements beyond Home Assistant core.
+#
+# pytest-homeassistant-custom-component pins the Home Assistant version,
+# pytest and aiohttp it is tested against; bump it deliberately.
+pytest-homeassistant-custom-component==0.13.373
+ruff==0.17.1

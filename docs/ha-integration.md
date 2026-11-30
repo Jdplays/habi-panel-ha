@@ -179,12 +179,24 @@ the firmware repo — the exact JSON shapes are fixed here):
 3. `POST /pair/token` with `{"device_id", "token", "ha_url",
    "instance_name"}` → `200 {"ok": true}`; `400
    {"error": "not_pairing"}` when the panel has left onboarding (no
-   confirmed challenge, wrong device, or bad fields).
+   confirmed challenge, wrong device, or bad fields); `500
+   {"error": "storage_failed"}` when it could not persist them.
 
 Revocation: re-pairing or deleting the pairing invalidates the token; a
 panel whose session is rejected drops back to onboarding. The only
 unauthenticated surface in the entire system is that short-lived pairing
 endpoint.
+
+Lifecycle: reloading the integration (or a config-entry update) is
+**non-destructive** — the panel keeps its credentials and its live
+session, because revocation happens only when the pairing is deleted
+(`async_remove_entry`). A panel whose credentials are gone (unpaired on
+the panel, factory reset keeping its UUID, or rejected identity)
+re-advertises over mDNS; discovery then starts a reauth flow that mints
+fresh credentials, replaces the entry's data, and revokes the old token.
+A panel that is still paired answers `/pair/start` with
+`already_paired`, which the flow reports as such rather than pretending
+the panel is unreachable.
 
 Mechanics: the token is an access-token JWT (10-year lifetime) issued
 from a per-panel **system user** in HA's auth store. System users can

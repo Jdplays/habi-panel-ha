@@ -89,14 +89,13 @@ PAIR_CONFIRM_ENDPOINT: Final = "/pair/confirm"
 PAIR_TOKEN_ENDPOINT: Final = "/pair/token"
 
 # Error strings returned by the panel's pairing listener (it owns the
-# code lifecycle; we only translate these into flow errors).
-PANEL_ERR_INVALID_CODE: Final = "invalid_code"
-PANEL_ERR_CODE_EXPIRED: Final = "code_expired"
-PANEL_ERR_CODE_USED: Final = "code_used"
+# challenge lifecycle; we only translate these into flow errors).
+PANEL_ERR_ALREADY_PAIRED: Final = "already_paired"
 PANEL_ERR_NOT_PAIRING: Final = "not_pairing"
 PANEL_ERR_INVALID_PIN: Final = "invalid_pin"
 PANEL_ERR_CHALLENGE_EXPIRED: Final = "challenge_expired"
 PANEL_ERR_TOO_MANY_ATTEMPTS: Final = "too_many_attempts"
+PANEL_ERR_STORAGE_FAILED: Final = "storage_failed"
 PANEL_SERVICE_TYPE: Final = "_habi-panel._tcp.local."
 
 # ---------------------------------------------------------------------------

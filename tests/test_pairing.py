@@ -57,6 +57,14 @@ async def test_start_unreachable(hass: HomeAssistant, socket_enabled: None) -> N
         await pairing.async_start_pairing(hass, DEAD_URL)
 
 
+async def test_start_already_paired_is_its_own_error(
+    hass: HomeAssistant, fake_panel, socket_enabled: None
+) -> None:
+    fake_panel.start_response = (400, {"error": const.PANEL_ERR_ALREADY_PAIRED})
+    with pytest.raises(pairing.AlreadyPaired):
+        await pairing.async_start_pairing(hass, fake_panel.url)
+
+
 async def test_create_panel_credentials_shape(hass: HomeAssistant) -> None:
     user, refresh_token, access_token = await pairing.async_create_panel_credentials(
         hass, "Kitchen panel"
@@ -106,3 +114,33 @@ async def test_token_failure_cleans_up_identity(
             HA_URL,
         )
     assert not await _system_users(hass)
+
+
+async def test_storage_failure_is_distinct_and_cleans_up_identity(
+    hass: HomeAssistant, fake_panel, socket_enabled: None
+) -> None:
+    fake_panel.token_response = (500, {"error": const.PANEL_ERR_STORAGE_FAILED})
+    with pytest.raises(pairing.PanelStorageFailed):
+        await pairing.async_pair(
+            hass,
+            fake_panel.url,
+            "Panel",
+            fake_panel.challenge_id,
+            fake_panel.pin,
+            HA_URL,
+        )
+    assert not await _system_users(hass)
+
+
+async def test_revoke_credentials_is_idempotent(
+    hass: HomeAssistant, panel_identity
+) -> None:
+    data = {
+        const.CONF_USER_ID: panel_identity.user_id,
+        const.CONF_REFRESH_TOKEN_ID: panel_identity.refresh_token_id,
+    }
+    await pairing.async_revoke_credentials(hass, data)
+    assert hass.auth.async_get_refresh_token(panel_identity.refresh_token_id) is None
+    assert await hass.auth.async_get_user(panel_identity.user_id) is None
+    # Deleting a pairing whose credentials are already gone is harmless.
+    await pairing.async_revoke_credentials(hass, data)

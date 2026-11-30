@@ -13,7 +13,9 @@ composing each panel's screens from a fixed component library.
 
 The integration can pair a panel, issue its dedicated Home Assistant
 credentials, authenticate its WebSocket session, and track the panel's
-reported health and applied layout revision. Entity state, commands, and
+reported health and applied layout revision. A panel that loses its
+credentials (unpaired on the panel, reset, or rejected) re-advertises
+and is re-paired through a reauth flow. Entity state, commands, and
 layout delivery are planned follow-on phases.
 
 ## Install
@@ -45,6 +47,11 @@ in the integration's config entry.
 ## Development
 
 ```bash
+python3.14 -m venv .venv
+.venv/bin/pip install -r requirements_test.txt
 .venv/bin/ruff check .
 .venv/bin/pytest
 ```
+
+The integration itself has no runtime dependencies beyond Home
+Assistant core; `requirements_test.txt` only pins the test tooling.

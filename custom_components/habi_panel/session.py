@@ -35,7 +35,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
-from . import const
+from . import const, pairing
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -166,10 +166,10 @@ class SessionManager:
     the WS ``auth`` handshake already proves *which* panel is speaking
     (one system user per panel). ``hello`` then checks that the device
     id the panel declares matches the device id stored in that user's
-    config entry. Mismatch => reject: error reply, revoke the refresh
-    token (the WS auth phase's revoke callback closes the socket); the
-    panel's next ``auth`` attempt then fails and it drops back to
-    onboarding.
+    config entry. Mismatch => reject: error reply, revoke the pairing's
+    credentials (the WS auth phase's revoke callback closes the socket);
+    the panel's next ``auth`` attempt then fails and it drops back to
+    onboarding, where discovery can re-pair it.
     """
 
     def __init__(self, hass: HomeAssistant) -> None:
@@ -231,15 +231,19 @@ class SessionManager:
                 const.ERR_IDENTITY_MISMATCH,
                 "The authenticated panel identity does not match the device",
             )
-            refresh_token = hass.auth.async_get_refresh_token(
-                connection.refresh_token_id
-            )
-            if refresh_token is not None:
-                hass.auth.async_remove_refresh_token(refresh_token)
+            # Revoke this pairing's credentials (not merely the token on
+            # this connection): the panel drops back to onboarding,
+            # re-advertises over mDNS, and the discovery starts a
+            # reauth flow that re-pairs it.
+            await pairing.async_revoke_credentials(hass, entry.data)
+            self._sessions.pop(entry.entry_id, None)
             return
 
         current = self._sessions.get(entry.entry_id)
         if current is None or current.connection is not connection:
+            # A reconnect replaces the session; the previous connection is
+            # left alone (HA owns its socket) but is now stale: its
+            # commands fail the identity check in session_for_connection.
             session = PanelSession(
                 entry=entry,
                 device_id=msg["device"],

@@ -1,12 +1,13 @@
 """One-time pairing dialogue with a panel.
 
-The panel's onboarding screen shows a short-lived, single-use pairing
-code (plus a QR). When the admin enters the code in the config flow,
-this module plays the HA side of the pairing dance:
+The panel's onboarding screen shows a short-lived, single-use PIN. When
+the admin enters it in the config flow, this module plays the HA side of
+the pairing dance:
 
-    1. ``async_check_code``      verify the code against the panel's
-                                  one-time HTTP listener; learn the
-                                  panel's device id.
+    1. ``async_start_pairing`` / ``async_confirm_pin``
+                                  start and confirm the PIN challenge
+                                  over the panel's one-time HTTP
+                                  listener; learn its device id.
     2. ``async_create_panel_credentials``
                                   mint the panel's identity in HA's auth
                                   store: a system user + a system-type
@@ -20,19 +21,29 @@ Afterwards the config entry is created; the only unauthenticated
 surface in the whole system is that short-lived listener
 (``docs/ha-integration.md`` -> "Per-panel identity and pairing").
 
+Credentials are revoked by ``async_revoke_credentials`` when the pairing
+is deleted (or when the panel proves it is not the device the entry
+expects).
+
 The exact request/response shapes are the shared contract with the
 firmware repo (``docs/panel-firmware.md``); the endpoint paths and
 error strings live in ``const.py``.
 """
 
+from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
 
+import aiohttp
 import homeassistant.auth.models as auth_models
-import httpx
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from . import const
+
+# Pairing happens on the LAN; a slow/unresponsive panel must not wedge
+# the config flow.
+_PAIRING_TIMEOUT = aiohttp.ClientTimeout(total=5.0)
 
 
 class PairingError(Exception):
@@ -45,6 +56,10 @@ class PairingError(Exception):
 
 class PanelUnreachable(PairingError):
     """The panel's HTTP endpoint could not be reached at all."""
+
+
+class AlreadyPaired(PairingError):
+    """The panel is already paired and refuses to start a challenge."""
 
 
 class PinInvalid(PairingError):
@@ -62,70 +77,96 @@ class TooManyAttempts(PairingError):
 class TokenDeliveryFailed(PairingError):
     """The panel refused the token (it left onboarding).
 
-    Distinct from the code errors: the panel must be re-opened and
-    re-paired, not just given a new code.
+    Distinct from the PIN errors: the panel must be re-opened and
+    re-paired, not just given a new PIN.
     """
 
 
+class PanelStorageFailed(PairingError):
+    """The panel could not persist the credentials it was handed."""
+
+
 _PAIRING_ERRORS: dict[str, type[PairingError]] = {
+    const.PANEL_ERR_ALREADY_PAIRED: AlreadyPaired,
     const.PANEL_ERR_INVALID_PIN: PinInvalid,
     const.PANEL_ERR_CHALLENGE_EXPIRED: ChallengeExpired,
     const.PANEL_ERR_TOO_MANY_ATTEMPTS: TooManyAttempts,
+    const.PANEL_ERR_STORAGE_FAILED: PanelStorageFailed,
 }
 
 
+def _is_success(status: int) -> bool:
+    """HTTP 2xx."""
+    return 200 <= status < 300
+
+
 async def _post(
-    panel_url: str, endpoint: str, payload: dict[str, Any]
-) -> httpx.Response:
-    """POST JSON to the panel, translating transport failures."""
+    hass: HomeAssistant, panel_url: str, endpoint: str, payload: dict[str, Any]
+) -> tuple[int, dict[str, Any]]:
+    """POST JSON to the panel; return ``(status, object body)``.
+
+    Uses Home Assistant's shared aiohttp session (no extra dependency)
+    and translates transport failures into :class:`PanelUnreachable`.
+    """
+    session = async_get_clientsession(hass)
+    url = f"{panel_url.rstrip('/')}{endpoint}"
     try:
-        async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
-            return await client.post(f"{panel_url.rstrip('/')}{endpoint}", json=payload)
-    except httpx.HTTPError as err:
+        async with session.post(
+            url, json=payload, timeout=_PAIRING_TIMEOUT
+        ) as response:
+            return response.status, await _response_body(response)
+    except (aiohttp.ClientError, TimeoutError) as err:
         raise PanelUnreachable from err
 
 
-def _response_body(response: httpx.Response) -> dict[str, Any]:
+async def _response_body(response: aiohttp.ClientResponse) -> dict[str, Any]:
     """Return an object-shaped JSON response, or an empty object."""
     try:
-        body = response.json()
+        body = await response.json(content_type=None)
     except ValueError:
         return {}
     return body if isinstance(body, dict) else {}
 
 
+def _raise_pairing_error(body: dict[str, Any]) -> None:
+    """Raise the error named in a panel error response, if any."""
+    error_type = _PAIRING_ERRORS.get(body.get("error"))
+    if error_type is not None:
+        raise error_type
+
+
 async def async_start_pairing(hass: HomeAssistant, panel_url: str) -> str:
     """Ask the panel to display a short-lived physical-access PIN."""
-    response = await _post(panel_url, const.PAIR_START_ENDPOINT, {})
-    body = _response_body(response)
-    if response.is_success:
+    status, body = await _post(hass, panel_url, const.PAIR_START_ENDPOINT, {})
+    if _is_success(status):
         challenge_id = body.get("challenge_id")
         if isinstance(challenge_id, str) and challenge_id:
             return challenge_id
-    raise PanelUnreachable("Panel did not start a pairing challenge")
+        raise PanelUnreachable("Panel did not start a pairing challenge")
+    error_type = _PAIRING_ERRORS.get(body.get("error"))
+    if error_type is not None:
+        raise error_type
+    raise PanelUnreachable("Panel returned an unexpected pairing response")
 
 
 async def async_confirm_pin(
     hass: HomeAssistant, panel_url: str, challenge_id: str, pin: str
 ) -> tuple[str, str]:
     """Confirm the PIN and return ``(device_id, advertised_name)``."""
-    response = await _post(
+    status, body = await _post(
+        hass,
         panel_url,
         const.PAIR_CONFIRM_ENDPOINT,
         {"challenge_id": challenge_id, "pin": pin.replace(" ", "")},
     )
-    body = _response_body(response)
-    if response.is_success:
+    if _is_success(status):
         device_id = body.get("device_id")
         name = body.get("name")
         if isinstance(device_id, str) and device_id:
             return device_id, name if isinstance(name, str) and name else "Habi Panel"
         raise PanelUnreachable("Panel returned an invalid confirmation response")
 
-    error = body.get("error")
-    error_type = _PAIRING_ERRORS.get(error)
-    if error_type is not None:
-        raise error_type
+    _raise_pairing_error(body)
     raise PanelUnreachable("Panel returned an unexpected pairing response")
 
 
@@ -183,16 +224,18 @@ async def async_deliver_token(
     """Hand the token to the panel over its pairing listener.
 
     ``POST {panel_url}{const.PAIR_TOKEN_ENDPOINT}`` with
-    ``{"device_id": device_id, "token": token, "ha_url": ha_url}``.
+    ``{"device_id", "token", "ha_url", "instance_name"}``.
 
     The panel verifies the pairing is in progress for that device id
     and stores the token in its encrypted NVS partition. A 4xx with
     body ``{"error": const.PANEL_ERR_NOT_PAIRING}`` means the panel
     left onboarding (e.g. the admin cancelled) — raise
     :class:`TokenDeliveryFailed` (the config flow needs a distinct
-    error: the panel must be re-opened and re-paired).
+    error: the panel must be re-opened and re-paired). A
+    ``storage_failed`` answer means the panel could not persist them.
     """
-    response = await _post(
+    status, body = await _post(
+        hass,
         panel_url,
         const.PAIR_TOKEN_ENDPOINT,
         {
@@ -202,12 +245,36 @@ async def async_deliver_token(
             "instance_name": instance_name,
         },
     )
-    body = _response_body(response)
-    if response.is_success and body.get("ok") is True:
+    if _is_success(status) and body.get("ok") is True:
         return
+    if body.get("error") == const.PANEL_ERR_STORAGE_FAILED:
+        raise PanelStorageFailed
     if body.get("error") == const.PANEL_ERR_NOT_PAIRING:
         raise TokenDeliveryFailed
     raise TokenDeliveryFailed("Panel returned an unexpected token response")
+
+
+async def async_revoke_credentials(
+    hass: HomeAssistant, entry_data: Mapping[str, Any]
+) -> None:
+    """Revoke a pairing's credentials; safe to call more than once.
+
+    Removing the refresh token invalidates the panel's JWT and invokes
+    Home Assistant's WebSocket revoke callback, so a live session is
+    closed. The system user is deleted once it owns no tokens; if the
+    credentials are already gone this is a no-op.
+    """
+    refresh_token_id = entry_data.get(const.CONF_REFRESH_TOKEN_ID)
+    if refresh_token_id:
+        refresh_token = hass.auth.async_get_refresh_token(refresh_token_id)
+        if refresh_token is not None:
+            hass.auth.async_remove_refresh_token(refresh_token)
+
+    user_id = entry_data.get(const.CONF_USER_ID)
+    if user_id:
+        user = await hass.auth.async_get_user(user_id)
+        if user is not None and not user.refresh_tokens:
+            await hass.auth.async_remove_user(user)
 
 
 async def async_pair(

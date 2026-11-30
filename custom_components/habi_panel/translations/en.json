@@ -3,29 +3,63 @@
     "title": "Habi Panel",
     "step": {
       "user": {
-        "title": "Pair a panel manually",
-        "description": "Normally Habi Panel appears automatically under discovered devices.",
-        "data": {"name": "Name", "panel_url": "Panel address", "ha_url": "Home Assistant address"}
+        "title": "Pair a panel",
+        "description": "Enter the panel's address (shown on its onboarding screen) and the address the panel should use to reach this Home Assistant instance. The panel will then display a PIN — you enter it in the next step.",
+        "data": {
+          "name": "Name",
+          "panel_url": "Panel address",
+          "ha_url": "Home Assistant address"
+        },
+        "data_description": {
+          "panel_url": "The address shown on the panel, e.g. http://192.168.1.42. The scheme is added automatically if you leave it off.",
+          "ha_url": "The address the panel will connect to, e.g. http://192.168.1.10:8123. Use a LAN address — the panel talks to Home Assistant directly."
+        }
       },
       "zeroconf_confirm": {
-        "title": "Connect to {name}",
-        "description": "Press Connect to show a one-time PIN on the panel.",
-        "data": {"name": "Name", "ha_url": "Home Assistant address"}
+        "title": "Pair {name}?",
+        "description": "{name} announced itself on the network. Confirm its name and the address it should use to reach this Home Assistant instance, then enter the PIN it displays.",
+        "data": {
+          "name": "Name",
+          "ha_url": "Home Assistant address"
+        },
+        "data_description": {
+          "ha_url": "The address the panel will connect to, e.g. http://192.168.1.10:8123. Use a LAN address — the panel talks to Home Assistant directly."
+        }
       },
       "pin": {
-        "title": "Enter the PIN shown on the panel",
-        "description": "The PIN expires after five minutes.",
-        "data": {"pin": "Pairing PIN"}
+        "title": "Enter the PIN",
+        "description": "The panel's onboarding screen shows a 6-digit PIN, displayed as XXX XXX. Enter it here to confirm pairing.",
+        "data": {
+          "pin": "PIN"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reconnect {name}",
+        "description": "The panel announced itself as unpaired. Confirm the address it should use to reach this Home Assistant instance; the panel will then display a fresh PIN.",
+        "data": {
+          "panel_url": "Panel address",
+          "ha_url": "Home Assistant address"
+        },
+        "data_description": {
+          "panel_url": "The address the panel is reachable at now, e.g. http://192.168.1.42. The scheme is added automatically if you leave it off.",
+          "ha_url": "The address the panel will connect to, e.g. http://192.168.1.10:8123. Use a LAN address — the panel talks to Home Assistant directly."
+        }
       }
     },
     "error": {
       "invalid_url": "That address does not look like an http(s) address.",
-      "invalid_pin": "The panel rejected that PIN.",
-      "challenge_expired": "The PIN expired. Start pairing again.",
-      "too_many_attempts": "Too many incorrect PIN attempts. Start pairing again.",
-      "panel_unreachable": "Could not reach the panel on the local network.",
-      "token_delivery_failed": "The panel refused its credentials. Start pairing again."
+      "panel_unreachable": "Could not reach the panel. Check its address and that it is connected to the network.",
+      "already_paired": "This panel is already paired with a Home Assistant instance. If you are replacing that pairing, unpair it on the panel first.",
+      "invalid_pin": "The panel rejected the PIN. Check that you entered all six digits exactly as shown.",
+      "challenge_expired": "The PIN expired. The panel has generated a new PIN — enter it below.",
+      "too_many_attempts": "Too many incorrect PINs. The panel has generated a new PIN — enter it below.",
+      "token_delivery_failed": "The panel refused its credentials — it may have left onboarding. The panel has generated a new PIN — enter it below.",
+      "storage_failed": "The panel could not store its credentials. Check its storage and try again.",
+      "unknown": "Pairing failed unexpectedly. Check the Home Assistant log for details."
     },
-    "abort": {"already_configured": "This panel is already paired with Home Assistant."}
+    "abort": {
+      "already_configured": "This panel is already paired with Home Assistant.",
+      "reauth_started": "This panel is unpaired. Enter the PIN it displays to pair it again."
+    }
   }
 }

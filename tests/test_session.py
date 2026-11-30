@@ -171,8 +171,9 @@ async def test_hello_identity_mismatch_revokes_and_closes(
         assert resp["error"]["code"] == const.ERR_IDENTITY_MISMATCH
     assert await conn.wait_for_close()
 
-    # The refresh token is gone: the JWT no longer validates.
+    # The refresh token and the user are gone: the JWT no longer validates.
     assert hass.auth.async_get_refresh_token(panel_identity.refresh_token_id) is None
+    assert await hass.auth.async_get_user(panel_identity.user_id) is None
     conn2 = await _connect(
         hass, connect_panel, panel_identity.access_token, expect_ok=False
     )
@@ -295,18 +296,47 @@ async def test_panel_can_remove_its_own_pairing(
 
 
 @pytest.mark.parametrize("expected_lingering_timers", [True])
-async def test_unloading_revokes_credentials(
+async def test_unloading_keeps_the_pairing(
     hass: HomeAssistant,
     paired_panel: MockConfigEntry,
     panel_identity,
     connect_panel,
 ) -> None:
-    """Deleting the pairing drops the session and kills the token."""
+    """Unload/reload is routine and must not revoke the panel's credentials."""
     manager: SessionManager = hass.data[const.DOMAIN]
     conn = await _connect(hass, connect_panel, panel_identity.access_token)
     _assert_ok(await _hello(conn, panel_identity.device_id), const.TYPE_HELLO)
 
     assert await hass.config_entries.async_unload(paired_panel.entry_id)
+    await hass.async_block_till_done()
+
+    # Credentials and the live session survive an unload.
+    assert (
+        hass.auth.async_get_refresh_token(panel_identity.refresh_token_id) is not None
+    )
+    assert await hass.auth.async_get_user(panel_identity.user_id) is not None
+    assert manager.session_for_entry(paired_panel.entry_id) is not None
+
+    # And a reload leaves the panel usable without re-pairing.
+    assert await hass.config_entries.async_setup(paired_panel.entry_id)
+    await hass.async_block_till_done()
+    _assert_ok(await conn.send(const.TYPE_STATUS, health="ok"), const.TYPE_STATUS)
+    await conn.close()
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_removing_the_pairing_revokes_credentials(
+    hass: HomeAssistant,
+    paired_panel: MockConfigEntry,
+    panel_identity,
+    connect_panel,
+) -> None:
+    """Deleting the config entry (not unloading it) kills the token."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    conn = await _connect(hass, connect_panel, panel_identity.access_token)
+    _assert_ok(await _hello(conn, panel_identity.device_id), const.TYPE_HELLO)
+
+    await hass.config_entries.async_remove(paired_panel.entry_id)
     await hass.async_block_till_done()
 
     assert manager.session_for_entry(paired_panel.entry_id) is None
@@ -315,3 +345,47 @@ async def test_unloading_revokes_credentials(
     assert await hass.auth.async_get_user(panel_identity.user_id) is None
     # And the live socket was cancelled by the revocation callback.
     assert await conn.wait_for_close()
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_two_panels_are_isolated(
+    hass: HomeAssistant,
+    paired_panel: MockConfigEntry,
+    panel_identity,
+    panel_identity_factory,
+    add_paired_panel,
+    connect_panel,
+) -> None:
+    """Sessions are per entry: unpairing one panel cannot touch the other."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    second = await panel_identity_factory()
+    second_entry = await add_paired_panel(second, "http://192.168.1.43")
+
+    first_conn = await _connect(hass, connect_panel, panel_identity.access_token)
+    second_conn = await _connect(hass, connect_panel, second.access_token)
+    _assert_ok(await _hello(first_conn, panel_identity.device_id), const.TYPE_HELLO)
+    _assert_ok(await _hello(second_conn, second.device_id), const.TYPE_HELLO)
+
+    first_session = manager.session_for_entry(paired_panel.entry_id)
+    second_session = manager.session_for_entry(second_entry.entry_id)
+    assert (
+        first_session is not None
+        and first_session.device_id == panel_identity.device_id
+    )
+    assert second_session is not None and second_session.device_id == second.device_id
+
+    response = await first_conn.send(const.TYPE_UNPAIR)
+    if response is not None:
+        _assert_ok(response, const.TYPE_UNPAIR)
+    await hass.async_block_till_done()
+
+    # Only the first pairing is gone; the second panel is unaffected.
+    entries = hass.config_entries.async_entries(const.DOMAIN)
+    assert [entry.entry_id for entry in entries] == [second_entry.entry_id]
+    assert hass.auth.async_get_refresh_token(panel_identity.refresh_token_id) is None
+    assert hass.auth.async_get_refresh_token(second.refresh_token_id) is not None
+    _assert_ok(
+        await second_conn.send(const.TYPE_STATUS, health="ok"), const.TYPE_STATUS
+    )
+
+    await second_conn.close()

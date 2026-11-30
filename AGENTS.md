@@ -20,6 +20,7 @@ This repository contains the Home Assistant side of Habi Panel.
 This Python integration has no separate build step. Run commands from the repository root:
 
 ```bash
+.venv/bin/pip install -r requirements_test.txt   # test tooling only
 .venv/bin/pytest
 .venv/bin/pytest tests/test_session.py
 .venv/bin/ruff check .
