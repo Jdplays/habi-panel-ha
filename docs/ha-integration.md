@@ -46,8 +46,10 @@ habi-ha/
     │                      #   bootstrap, delta push, command dispatch,
     │                      #   media push, status tracking
     ├── switch.py          # panel-advertised relay switches (live state)
-    ├── layout.py          # document codec: validation, checksum, version,
+    ├── layout.py          # document codec: validation, checksum, revision,
     │                      #   registry checks
+    ├── registry/          # vendored registry.json + schema + globals.xml,
+    │                      #   pinned by VERSION; never hand-edited
     ├── state.py           # mapped HA entities → data channels → deltas
     ├── commands.py        # panel commands → HA service calls → responses
     ├── media.py           # (later) cameras → encoding settings → frames
@@ -62,8 +64,9 @@ habi-ha/
   registered WebSocket handler.
 - The frontend is a React SPA served via `PanelBootstrap` — the supported
   way for an integration to ship its own panel.
-- The integration bundles a copy of the component metadata registry
-  (below).
+- This integration vendors a pinned snapshot of the firmware's component
+  registry (`registry/`), refreshed by `scripts/sync_registry.py`; see
+  "The component registry" below.
 
 ## The session (HA side)
 
@@ -87,15 +90,18 @@ Sequence:
 1. **Auth + identity.** Protocol-level `auth` with the long-lived token;
    HA resolves the device ID behind the token and compares it with the
    ID the panel declares in its first application message. Mismatch →
-   reject.
+   reject. The panel also declares its `registry_version` there, so HA
+   validates layout documents against the component set actually
+   compiled into that panel.
 2. **Bootstrap (HA → panel; phase 3).** The first application message
-   the panel receives: the current layout document (versioned,
-   checksummed, addressed to the device). Reconnect = re-bootstrap, so
-   a panel that was offline while the layout was edited converges when
-   it returns. Panel-owned state (the relays) is not pushed as a
-   snapshot: the panel reports its own state after `hello`, because the
-   panel is the source of truth and must keep working when Home
-   Assistant is down.
+   the panel receives: the current layout document in a checksum
+   envelope (see "The layout document"), addressed to the device and
+   pre-checked against that panel's `registry_version`. Reconnect =
+   re-bootstrap, so a panel that was offline while the layout was edited
+   converges when it returns. Panel-owned state (the relays) is not
+   pushed as a snapshot: the panel reports its own state after `hello`,
+   because the panel is the source of truth and must keep working when
+   Home Assistant is down.
 3. **Live state.** Two directions. For panel-owned channels the panel
    sends a compact report (today `relay_state`) after `hello` and after
    every local action. For Home Assistant-owned channels, mapped
@@ -110,9 +116,9 @@ Sequence:
 5. **Media (later, HA → panel).** Binary frames: stream id, sequence
    number, codec, JPEG payload. The server chooses size/rate/quality;
    the panel stays a dumb decoder (panel document).
-6. **Status (panel → HA).** Applied layout version, session health, last
-   validation error — surfaced in the integration UI and used by the
-   editor's applied-revision indicator.
+6. **Status (panel → HA).** Applied layout revision and registry
+   version, session health, last validation error — surfaced in the
+   integration UI and used by the editor's applied-revision indicator.
 
 A dropped session marks the panel offline and stops pushes; the next
 reconnect re-bootstraps.
@@ -308,19 +314,19 @@ JSON, one document per panel:
 
 ```json
 {
-  "version": 1,
-  "checksum": "…",
+  "schema_version": 1,
+  "revision": 3,
   "device": "<panel device ID>",
   "screens": [
     {
       "id": "home",
       "instances": [
-        { "component": "context_header", "x": 0, "y": 0, "w": 720, "h": 184, "pinned": true },
+        { "component": "context_header", "pinned": true },
         { "component": "main_light_card", "x": 24, "y": 196, "w": 672, "h": 148,
           "bindings": { "on": "lights_on", "brightness": "brightness" } },
         { "component": "blinds_card", "x": 364, "y": 364, "w": 332, "h": 244,
           "bindings": { "position": "blind_position", "moving": "blind_moving" } },
-        { "component": "navigation_dock", "x": 0, "y": 0, "w": 720, "h": 720, "pinned": true }
+        { "component": "navigation_dock", "pinned": true }
       ]
     },
     { "id": "rooms", "instances": [ "…" ] }
@@ -328,13 +334,24 @@ JSON, one document per panel:
 }
 ```
 
+The document travels inside a bootstrap envelope:
+
+```json
+{
+  "type": "bootstrap",
+  "checksum": "<sha256 of the raw layout bytes>",
+  "layout": { "schema_version": 1, "revision": 3, "device": "…", "screens": [] }
+}
+```
+
 Rules (the integration checks these on save; the panel re-checks them on
 apply and is authoritative):
 
-- `version` is a schema integer; `checksum` is a hash of the canonical
-  encoding; `device` names the target panel.
-- At most 8 screens, 24 instances per screen, 16 KiB total.
-- `component` must be a name from the component registry.
+- `schema_version` is the document schema integer; `revision` is the
+  per-panel monotonic edit counter; `device` names the target panel.
+- At most 8 screens, 24 instances per screen, 16 KiB for the document.
+- `component` must be a name from the registry of **the panel's own
+  firmware**, and must be `placeable` there.
 - **Pinned vs placed.** Chrome components (`context_header`,
   `navigation_dock`) self-position from their internal view geometry, so
   instances marked `"pinned": true` ignore x/y/w/h and are locked in the
@@ -343,9 +360,13 @@ apply and is authoritative):
 - `x`/`y` within 0…719; `w`/`h` within the component's min/max size;
   non-pinned instances must not overlap (editor-enforced; the panel
   checks bounds, not overlap).
-- `bindings` map the component's declared binding slots to subject names
-  from `globals.xml`, with matching int/string types. The data model is
-  fixed — a document can rewire, not invent.
+- `bindings` map the component's declared slots to subjects listed in
+  the registry's `subjects` (derived from `globals.xml`), with matching
+  int/string/float types. The data model is fixed — a document can
+  rewire, not invent.
+- The document has no `checksum` member. HA hashes the UTF-8 bytes of
+  `layout` as sent; the panel hashes the same bytes off the wire. No
+  canonical-JSON encoding is required on either side.
 
 Prerequisites in the firmware repo: the current home cards are inline
 `lv_button`s in `screens/home.xml` (`main_light_widget`, `heating_widget`,
@@ -364,32 +385,128 @@ document (exported once, then addressed per panel). After that, this
 document is the source of truth for composition; re-exporting from the
 XML is how you reset to the default layout.
 
-## Component metadata (shared source of truth)
+## The component registry
 
-One registry entry per component, generated from the LVGL Pro project at
-export time:
+A layout document may only name components the panel was compiled with, so
+the registry is a **build manifest of one firmware**, not a schema with an
+independent life. That settles ownership: the firmware repo generates it
+from the same LVGL Pro project that produces the C, and this integration
+consumes a pinned copy. The layout format runs the other way — HA produces
+it, the panel consumes it — which is why *it* is canonical here.
+
+### Where each artifact lives
+
+| Artifact | Canonical source | Consumers |
+| --- | --- | --- |
+| `components/*.xml`, `screens/*.xml`, `globals.xml` | firmware repo (`ui/habi_ui/`) | firmware build, registry export, preview |
+| `components/*.meta.json` | firmware repo, beside each component | registry export |
+| `registry.json` | firmware repo `ui/habi_ui/dist/` (generated, committed) | firmware factory table + validation, this integration, editor palette, preview |
+| `registry.schema.json`, `component-meta.schema.json` | firmware repo | validation and type generation in both repos |
+| `preview-bin/lved-runtime.js` + `.wasm` | firmware repo build output (LVGL Pro export) | editor preview, vendored |
+
+`registry.json` is produced by `ui/habi_ui/tools/export_registry.py` from
+the XML, the sidecars, and `globals.xml`; firmware CI runs it with
+`--check` and fails when the committed file is stale. This repo vendors
+the result under `custom_components/habi_panel/registry/` together with
+the schema and `globals.xml`, pinned by a `VERSION` file (source commit
+and SHA-256 of each file). `scripts/sync_registry.py` refreshes the copy;
+`--check` fails on drift. Nothing in `registry/` is hand-edited.
+
+### The registry file
 
 ```json
 {
-  "name": "main_light_card",
-  "factory": "main_light_card_create",
+  "schema_version": 1,
+  "registry_version": "0.1.0",
+  "components": [
+    {
+      "name": "context_header",
+      "factory": "context_header_create",
+      "placeable": true,
+      "pinned": true,
+      "icon": "mdi:page-layout-header",
+      "bindings": [],
+      "default_size": [720, 184],
+      "min_size": [720, 184],
+      "max_size": [720, 184]
+    }
+  ],
+  "subjects": [
+    { "name": "brightness", "type": "int" },
+    { "name": "room_name", "type": "string" }
+  ]
+}
+```
+
+- `schema_version` is the shape of the registry file itself;
+  `registry_version` is semver over the component set.
+- `placeable` means the component may appear as a layout instance.
+  `pinned` means chrome that ignores x/y/w/h. Palette entries are simply
+  `placeable && !pinned`; modals and internal glyphs are not placeable.
+- `bindings` are the slots a layout may wire. Empty today: no component
+  declares a slot until the inline home cards are promoted.
+- `subjects` is a derived view of `globals.xml` (names and types only);
+  panel state and demo defaults are not part of the contract.
+
+### Metadata sidecars
+
+The XML does not carry editor metadata, so each component gets a
+`<name>.meta.json` beside it. It moves with the component, diffs cleanly,
+and is the only place the extra fields are authored:
+
+```json
+{
+  "placeable": true,
   "pinned": false,
   "default_size": [672, 148],
   "min_size": [320, 120],
   "max_size": [672, 244],
+  "icon": "mdi:lightbulb",
   "bindings": [
     { "slot": "on", "type": "int" },
     { "slot": "brightness", "type": "int" }
-  ],
-  "icon": "…"
+  ]
 }
 ```
 
-Three consumers, one file: the firmware's factory registry and
-validation table, the editor's palette and binding UI, and the preview.
-It is versioned in the firmware repo and bundled by this integration, so
-it changes in lockstep with the component XML — a firmware concern,
-never something the editor invents.
+The `<name>.xml` supplies the component; the sidecar supplies how the
+editor may use it; the exporter checks the two agree (the file stem is the
+name, the factory is `<name>_create`, sizes are ordered, slots unique).
+
+### Versioning and compatibility
+
+- Adding a component: minor `registry_version`.
+- Changing or removing a slot, type, or size range: major — saved
+  documents may no longer validate.
+- `schema_version` changes only for an incompatible registry file shape.
+
+Compatibility is negotiated per panel, not assumed. `hello` carries the
+panel's `registry_version`; HA keeps documents per component set. If the
+editor's copy and the panel's build differ, the editor greys out
+components the panel lacks and refuses the push with "update the panel
+firmware" rather than sending a document the panel would reject. A panel
+that reconnects after a firmware update re-bootstraps and picks up the
+document authored for its new set.
+
+### Preview rendering
+
+The preview does not need a per-component build, but it does need a
+build of the project. LVGL Pro already exports one:
+`ui/habi_ui/preview-bin/lved-runtime.js` + `.wasm`. It links the
+project's compiled UI (`lib-ui`, for callbacks, fonts and assets) and
+exposes XML-loading entry points (`_lvrt_xml_load_component_data`,
+`_lvrt_component_create`), so the editor renders instances from the same
+component XML the firmware compiles without a rebuild per instance. Keep
+the three concerns apart:
+
+- **Contract:** `registry.json` — small, text, reviewable, stable.
+- **Renderer:** the exported `lved-runtime` bundle — a firmware-repo build
+  artifact, pinned to the project's LVGL version and component set.
+- **Data:** the UI source bundle (component XML, fonts, images) — the same
+  tree the registry is generated from.
+
+If the WASM path is rejected, the fallback web renderer consumes the same
+registry and XML, so the contract and the editor UI do not change.
 
 ## The WYSIWYG editor
 
@@ -408,25 +525,26 @@ UX:
 
 - A 720×720 canvas (zoomable) with a screen selector for the document's
   screens.
-- Palette on the left: the placeable components from the registry, at
-  their default sizes.
+- Palette on the left: the `placeable && !pinned` components from the
+  panel's registry, at their default sizes; pinned chrome is inserted
+  automatically.
 - Select, drag, and resize instances; snap to an 8 px grid and to screen
   edges; overlaps flagged. Pinned chrome renders as locked bands at top
   and bottom.
 - Selecting an instance shows a binding panel: one row per declared
-  slot, each a dropdown over the subjects of matching type in
-  `globals.xml`. The list is finite because the data model is fixed.
+  slot, each a dropdown over the registry's `subjects` (derived from
+  `globals.xml`) of matching type. The list is finite because the data
+  model is fixed.
 - **Live preview:** the canvas renders the *actual* LVGL components via
-  a WebAssembly build (LVGL's emscripten target) so the preview is the
-  real thing, including fonts and bindings. This needs evaluation — the
-  component C must compile under emscripten with the embedded font data
-  — and the fallback is a plain web renderer consuming the same registry.
-- Save: recompute the checksum, bump a revision, validate, and push the
-  new document to any open panel session (a panel that reconnects later
-  receives it in its bootstrap). The page shows the revision last
-  applied by the panel (from the panel's `status`) against the current
-  unsaved revision, so a rejected document is visibly stuck at the old
-  version.
+  the project's exported `lved-runtime` WASM build, so the preview is the
+  real thing, including fonts and bindings. The fallback is a plain web
+  renderer consuming the same registry and XML.
+- Save: bump `revision`, validate against the panel's registry, and send
+  the document in a fresh checksum envelope to any open panel session (a
+  panel that reconnects later receives it in its bootstrap). The page
+  shows the revision last applied by the panel (from the panel's
+  `status`) against the current unsaved revision, so a rejected document
+  is visibly stuck at the old revision.
 
 ## Security
 
@@ -438,9 +556,10 @@ UX:
 - TLS (WSS) where HA serves it; on a trusted LAN the token remains the
   primary control.
 - Documents are reject-on-violation (whitelists, caps, checksum, target)
-  and can reference only the compiled-in component set — they cannot
-  add widgets, fonts, callbacks, or data channels, so they cannot
-  escalate into code execution or memory exhaustion on the panel.
+  and can reference only the components, placeable flags, and binding
+  slots the panel's own registry declares — they cannot add widgets,
+  fonts, callbacks, or data channels, so they cannot escalate into code
+  execution or memory exhaustion on the panel.
 
 ## Phases (HA side)
 
@@ -453,7 +572,8 @@ UX:
    test-command card. The remaining HA-owned channels (lights, climate,
    blinds, weather, notices, timers) and their mapping UI are still to
    come.
-3. **Layout:** document format, validation, initial export from
+3. **Layout:** registry export (firmware repo) and its vendored snapshot
+   here, document format, validation, initial export from
    `screens/*.xml`, save-and-push; the bootstrap carries it.
 4. **Editor:** canvas MVP (move/resize/publish) → bindings → polish
    (duplicates, presets, reset-to-default).

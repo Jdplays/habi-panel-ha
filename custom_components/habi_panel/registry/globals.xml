@@ -1,0 +1,98 @@
+<globals>
+    <consts>
+        <color name="outer" value="0x151D19" />
+        <color name="background" value="0x202A24" />
+        <color name="card" value="0x2B382F" />
+        <color name="raised" value="0x35483A" />
+        <color name="selected" value="0x35483A" />
+        <color name="line" value="0x3F5145" />
+        <color name="track" value="0x3F5145" />
+        <color name="accent" value="0x88A689" />
+        <color name="text" value="0xF2EFE4" />
+        <color name="secondary" value="0xBAC8B8" />
+        <color name="muted" value="0xA7B4A7" />
+        <color name="icon" value="0xBED0B9" />
+        <color name="thumb" value="0xFAF8F0" />
+    </consts>
+    <subjects>
+        <int name="brightness" value="65" />
+        <int name="lights_on" value="1" />
+        <int name="warmth" value="2700" />
+        <int name="hue" value="40" />
+        <int name="light_mode" value="0" />
+        <int name="ambient_brightness" value="35" />
+        <int name="ambient_on" value="1" />
+        <int name="ambient_warmth" value="2400" />
+        <int name="ambient_hue" value="30" />
+        <int name="ambient_mode" value="0" />
+        <int name="accent_brightness" value="45" />
+        <int name="accent_on" value="0" />
+        <int name="accent_warmth" value="2700" />
+        <int name="accent_hue" value="220" />
+        <int name="accent_mode" value="1" />
+        <int name="target_temperature" value="21" />
+        <int name="heating_enabled" value="1" />
+        <int name="blind_position" value="75" />
+        <int name="active_tab" value="0" />
+        <int name="show_back" value="0" />
+        <int name="edit_brightness" value="65" />
+        <int name="edit_on" value="1" />
+        <int name="edit_warmth" value="2700" />
+        <int name="edit_hue" value="40" />
+        <int name="edit_mode" value="0" />
+        <int name="heating_active" value="1" />
+        <int name="blind_moving" value="0" />
+        <int name="blind_closed" value="0" />
+        <int name="blind_target" value="75" />
+        <int name="notification_count" value="2" />
+        <int name="timer_count" value="1" />
+        <int name="relay_1_on" value="0" />
+        <int name="relay_2_on" value="0" />
+        <int name="pairing_pin_visible" value="0" />
+        <int name="panel_is_paired" value="0" />
+        <int name="panel_session_connected" value="0" />
+        <string name="room_name" value="Living Room" />
+        <string name="date_text" value="Mon 19 Oct" />
+        <string name="time_text" value="14:35" />
+        <string name="inside_text" value="20.5°C" />
+        <string name="outside_text" value="12.0°C" />
+        <string name="weather_icon" value="" />
+        <string name="notice_text" value="No alerts · timers clear" />
+        <string name="light_summary" value="Ceiling · 65% · warm white" />
+        <string name="main_light_summary" value="65% · 2700 K" />
+        <string name="ambient_light_summary" value="35% · 2400 K" />
+        <string name="accent_light_summary" value="Off · colour" />
+        <string name="heating_status" value="Heating on" />
+        <string name="target_text" value="Target 21°C" />
+        <string name="blind_summary" value="75% open · stationary" />
+        <string name="edit_light_name" value="Ceiling" />
+        <string name="edit_mode_text" value="White light" />
+        <string name="selected_scene" value="Choose a lighting scene" />
+        <string name="date_time_text" value="Mon 19 Oct · 14:35" />
+        <string name="next_timer_text" value="4:32" />
+        <string name="notice_0_text" value="Front door · motion detected" />
+        <string name="timer_0_name" value="Tea" />
+        <string name="timer_0_remaining" value="4:32" />
+        <string name="notice_1_text" value="Washing machine · cycle complete" />
+        <string name="timer_1_name" value="" />
+        <string name="timer_1_remaining" value="" />
+        <string name="notice_2_text" value="" />
+        <string name="timer_2_name" value="" />
+        <string name="timer_2_remaining" value="" />
+        <string name="panel_device_name" value="habi-panel-xxxx" />
+        <string name="panel_network_address" value="Ethernet disconnected" />
+        <string name="panel_pairing_status" value="Waiting for Home Assistant" />
+        <string name="panel_pairing_pin" value="" />
+        <string name="panel_instance_name" value="Not paired" />
+        <string name="panel_instance_url" value="" />
+        <string name="test_command_status" value="Panel offline" />
+    </subjects>
+    <fonts>
+        <bin name="ui_small" size="22" src_path="fonts/Inter-Regular.ttf" bpp="4" range="0x20-0x7F" symbols="°·" as_file="false" />
+        <bin name="ui_text" size="26" src_path="fonts/Inter-Regular.ttf" bpp="4" range="0x20-0x7F" symbols="°·" as_file="false" />
+        <bin name="ui_title" size="32" src_path="fonts/Inter-Regular.ttf" bpp="4" range="0x20-0x7F" symbols="°·" as_file="false" />
+        <bin name="ui_value" size="44" src_path="fonts/Inter-Regular.ttf" bpp="4" range="0x20-0x7F" symbols="°·" as_file="false" />
+        <bin name="ui_icon" size="28" src_path="fonts/FontAwesome.woff" bpp="4" range="0xf013,0xf0f3,0xf06d,0xf0eb,0xf043,0xf011,0xf03d,0xf0dc,0xf00d,0xf0c2,0xf185,0xf0e7,0xf128,0xf0d0,0xf00a,0xf2dc,0xf039,0xf017,0xf015,0xf053" symbols="" as_file="false" />
+        <bin name="ui_badge" size="18" src_path="fonts/Inter-Regular.ttf" bpp="4" range="0x20-0x7F" symbols="°·" as_file="false" />
+    </fonts>
+</globals>

@@ -1,0 +1,12 @@
+{
+  "source": "habi-panel",
+  "source_commit": "20cffe5cf10b869f42ed0bfb31618ed62eafc931",
+  "source_dirty": false,
+  "registry_version": "0.1.0",
+  "files": {
+    "registry.json": "ec157ee39041732a9e27bc40914fe6cefd68dcfb7df13d13e752ebd4e0c9e468",
+    "registry.schema.json": "852ed40cfff5fa9ab77ee3e02e3278275379c5a5fbebb1596e6c2d42583791d9",
+    "component-meta.schema.json": "b57a870940b74d0c817661c3cadd006cfc312a7b41c6887cdd6363d4fdaee8de",
+    "globals.xml": "5fc3c81de354792452e2591b2f39adff4ebfd4fe6096c2b149291b1b30a70d60"
+  }
+}

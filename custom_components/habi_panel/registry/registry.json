@@ -1,0 +1,388 @@
+{
+  "schema_version": 1,
+  "registry_version": "0.1.0",
+  "components": [
+    {
+      "name": "blind_controls",
+      "factory": "blind_controls_create",
+      "placeable": false,
+      "pinned": false,
+      "icon": "mdi:blinds",
+      "bindings": []
+    },
+    {
+      "name": "blind_glyph_closed",
+      "factory": "blind_glyph_closed_create",
+      "placeable": false,
+      "pinned": false,
+      "icon": "mdi:blinds",
+      "bindings": []
+    },
+    {
+      "name": "blind_glyph_open",
+      "factory": "blind_glyph_open_create",
+      "placeable": false,
+      "pinned": false,
+      "icon": "mdi:blinds-open",
+      "bindings": []
+    },
+    {
+      "name": "context_header",
+      "factory": "context_header_create",
+      "placeable": true,
+      "pinned": true,
+      "icon": "mdi:page-layout-header",
+      "bindings": [],
+      "default_size": [
+        720,
+        184
+      ],
+      "min_size": [
+        720,
+        184
+      ],
+      "max_size": [
+        720,
+        184
+      ]
+    },
+    {
+      "name": "heating_controls",
+      "factory": "heating_controls_create",
+      "placeable": false,
+      "pinned": false,
+      "icon": "mdi:radiator",
+      "bindings": []
+    },
+    {
+      "name": "light_controls",
+      "factory": "light_controls_create",
+      "placeable": false,
+      "pinned": false,
+      "icon": "mdi:lightbulb",
+      "bindings": []
+    },
+    {
+      "name": "navigation_dock",
+      "factory": "navigation_dock_create",
+      "placeable": true,
+      "pinned": true,
+      "icon": "mdi:dock-bottom",
+      "bindings": [],
+      "default_size": [
+        720,
+        92
+      ],
+      "min_size": [
+        720,
+        92
+      ],
+      "max_size": [
+        720,
+        92
+      ]
+    },
+    {
+      "name": "notification_controls",
+      "factory": "notification_controls_create",
+      "placeable": false,
+      "pinned": false,
+      "icon": "mdi:bell",
+      "bindings": []
+    },
+    {
+      "name": "timer_controls",
+      "factory": "timer_controls_create",
+      "placeable": false,
+      "pinned": false,
+      "icon": "mdi:timer",
+      "bindings": []
+    }
+  ],
+  "subjects": [
+    {
+      "name": "accent_brightness",
+      "type": "int"
+    },
+    {
+      "name": "accent_hue",
+      "type": "int"
+    },
+    {
+      "name": "accent_light_summary",
+      "type": "string"
+    },
+    {
+      "name": "accent_mode",
+      "type": "int"
+    },
+    {
+      "name": "accent_on",
+      "type": "int"
+    },
+    {
+      "name": "accent_warmth",
+      "type": "int"
+    },
+    {
+      "name": "active_tab",
+      "type": "int"
+    },
+    {
+      "name": "ambient_brightness",
+      "type": "int"
+    },
+    {
+      "name": "ambient_hue",
+      "type": "int"
+    },
+    {
+      "name": "ambient_light_summary",
+      "type": "string"
+    },
+    {
+      "name": "ambient_mode",
+      "type": "int"
+    },
+    {
+      "name": "ambient_on",
+      "type": "int"
+    },
+    {
+      "name": "ambient_warmth",
+      "type": "int"
+    },
+    {
+      "name": "blind_closed",
+      "type": "int"
+    },
+    {
+      "name": "blind_moving",
+      "type": "int"
+    },
+    {
+      "name": "blind_position",
+      "type": "int"
+    },
+    {
+      "name": "blind_summary",
+      "type": "string"
+    },
+    {
+      "name": "blind_target",
+      "type": "int"
+    },
+    {
+      "name": "brightness",
+      "type": "int"
+    },
+    {
+      "name": "date_text",
+      "type": "string"
+    },
+    {
+      "name": "date_time_text",
+      "type": "string"
+    },
+    {
+      "name": "edit_brightness",
+      "type": "int"
+    },
+    {
+      "name": "edit_hue",
+      "type": "int"
+    },
+    {
+      "name": "edit_light_name",
+      "type": "string"
+    },
+    {
+      "name": "edit_mode",
+      "type": "int"
+    },
+    {
+      "name": "edit_mode_text",
+      "type": "string"
+    },
+    {
+      "name": "edit_on",
+      "type": "int"
+    },
+    {
+      "name": "edit_warmth",
+      "type": "int"
+    },
+    {
+      "name": "heating_active",
+      "type": "int"
+    },
+    {
+      "name": "heating_enabled",
+      "type": "int"
+    },
+    {
+      "name": "heating_status",
+      "type": "string"
+    },
+    {
+      "name": "hue",
+      "type": "int"
+    },
+    {
+      "name": "inside_text",
+      "type": "string"
+    },
+    {
+      "name": "light_mode",
+      "type": "int"
+    },
+    {
+      "name": "light_summary",
+      "type": "string"
+    },
+    {
+      "name": "lights_on",
+      "type": "int"
+    },
+    {
+      "name": "main_light_summary",
+      "type": "string"
+    },
+    {
+      "name": "next_timer_text",
+      "type": "string"
+    },
+    {
+      "name": "notice_0_text",
+      "type": "string"
+    },
+    {
+      "name": "notice_1_text",
+      "type": "string"
+    },
+    {
+      "name": "notice_2_text",
+      "type": "string"
+    },
+    {
+      "name": "notice_text",
+      "type": "string"
+    },
+    {
+      "name": "notification_count",
+      "type": "int"
+    },
+    {
+      "name": "outside_text",
+      "type": "string"
+    },
+    {
+      "name": "pairing_pin_visible",
+      "type": "int"
+    },
+    {
+      "name": "panel_device_name",
+      "type": "string"
+    },
+    {
+      "name": "panel_instance_name",
+      "type": "string"
+    },
+    {
+      "name": "panel_instance_url",
+      "type": "string"
+    },
+    {
+      "name": "panel_is_paired",
+      "type": "int"
+    },
+    {
+      "name": "panel_network_address",
+      "type": "string"
+    },
+    {
+      "name": "panel_pairing_pin",
+      "type": "string"
+    },
+    {
+      "name": "panel_pairing_status",
+      "type": "string"
+    },
+    {
+      "name": "panel_session_connected",
+      "type": "int"
+    },
+    {
+      "name": "relay_1_on",
+      "type": "int"
+    },
+    {
+      "name": "relay_2_on",
+      "type": "int"
+    },
+    {
+      "name": "room_name",
+      "type": "string"
+    },
+    {
+      "name": "selected_scene",
+      "type": "string"
+    },
+    {
+      "name": "show_back",
+      "type": "int"
+    },
+    {
+      "name": "target_temperature",
+      "type": "int"
+    },
+    {
+      "name": "target_text",
+      "type": "string"
+    },
+    {
+      "name": "test_command_status",
+      "type": "string"
+    },
+    {
+      "name": "time_text",
+      "type": "string"
+    },
+    {
+      "name": "timer_0_name",
+      "type": "string"
+    },
+    {
+      "name": "timer_0_remaining",
+      "type": "string"
+    },
+    {
+      "name": "timer_1_name",
+      "type": "string"
+    },
+    {
+      "name": "timer_1_remaining",
+      "type": "string"
+    },
+    {
+      "name": "timer_2_name",
+      "type": "string"
+    },
+    {
+      "name": "timer_2_remaining",
+      "type": "string"
+    },
+    {
+      "name": "timer_count",
+      "type": "int"
+    },
+    {
+      "name": "warmth",
+      "type": "int"
+    },
+    {
+      "name": "weather_icon",
+      "type": "string"
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Habi panel component metadata",
+  "description": "Editor metadata for one component, stored as <name>.meta.json beside <name>.xml. The exporter validates it and folds it into dist/registry.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["placeable"],
+  "properties": {
+    "placeable": {
+      "type": "boolean",
+      "description": "May appear as an instance in a layout document. Modals and internal widgets are false."
+    },
+    "pinned": {
+      "type": "boolean",
+      "description": "Chrome that self-positions and ignores x/y/w/h. Implies placeable."
+    },
+    "default_size": { "$ref": "#/$defs/size" },
+    "min_size": { "$ref": "#/$defs/size" },
+    "max_size": { "$ref": "#/$defs/size" },
+    "icon": { "type": "string" },
+    "bindings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/binding" }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["placeable"],
+        "properties": { "placeable": { "const": true } }
+      },
+      "then": { "required": ["default_size"] }
+    },
+    {
+      "if": {
+        "required": ["pinned"],
+        "properties": { "pinned": { "const": true } }
+      },
+      "then": {
+        "required": ["placeable"],
+        "properties": { "placeable": { "const": true } }
+      }
+    }
+  ],
+  "$defs": {
+    "size": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "integer", "minimum": 0, "maximum": 720 },
+        { "type": "integer", "minimum": 0, "maximum": 720 }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slot", "type"],
+      "properties": {
+        "slot": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "type": { "enum": ["int", "string", "float"] }
+      }
+    }
+  }
+}
