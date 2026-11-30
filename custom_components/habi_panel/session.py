@@ -257,6 +257,10 @@ class SessionManager:
         """Whether this entry currently has a live panel session."""
         return entry_id in self._sessions
 
+    def _notify_layout_updated(self, entry_id: str) -> None:
+        """Tell the editor page that a panel's layout status changed."""
+        self.hass.bus.async_fire(const.EVENT_LAYOUT_UPDATED, {"entry_id": entry_id})
+
     def _ensure_relay_states(self, entry: ConfigEntry) -> list[bool]:
         """Trim/extend the cached state to the panel's advertised count."""
         states = self.relay_states(entry.entry_id)
@@ -352,6 +356,7 @@ class SessionManager:
             layout.validate_document(candidate, self.registry, device_id)
             await self.layout_store.async_save(entry.entry_id, candidate)
             pushed = await self._async_push_layout(entry, candidate)
+            self._notify_layout_updated(entry.entry_id)
             return candidate, pushed
 
     async def async_reset_layout(self, entry: ConfigEntry) -> bool:
@@ -365,10 +370,11 @@ class SessionManager:
         async with self._layout_lock(entry.entry_id):
             await self.layout_store.async_mark_reset(entry.entry_id)
         session = self.session_for_entry(entry.entry_id)
-        if session is None:
-            return False
-        session.connection.send_message(layout.encode_reset())
-        return True
+        pushed = session is not None
+        if session is not None:
+            session.connection.send_message(layout.encode_reset())
+        self._notify_layout_updated(entry.entry_id)
+        return pushed
 
     async def async_forget_layout(self, entry: ConfigEntry) -> None:
         """Drop the stored document when the pairing is deleted."""
@@ -522,6 +528,7 @@ class SessionManager:
         # follows in the same post-hello window.
         async_dispatcher_send(self.hass, relay_signal(entry.entry_id))
         await self._async_send_bootstrap(entry, session)
+        self._notify_layout_updated(entry.entry_id)
 
     async def handle_status(
         self,
@@ -550,6 +557,7 @@ class SessionManager:
         if msg.get("registry_version") is not None:
             session.registry_version = msg["registry_version"]
         connection.send_result(msg["id"])
+        self._notify_layout_updated(session.entry.entry_id)
 
     async def handle_relay_state(
         self,
@@ -592,6 +600,7 @@ class SessionManager:
             self._sessions.pop(entry_id, None)
             # Entities go unavailable; they keep their last known state.
             async_dispatcher_send(self.hass, relay_signal(entry_id))
+            self._notify_layout_updated(entry_id)
 
     def drop_entry(self, entry: ConfigEntry) -> None:
         """Forget a live session while unloading its config entry."""

@@ -1,0 +1,903 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import {
+  errorMessage,
+  fetchLayout,
+  fetchPanels,
+  fetchRegistry,
+  resetLayout,
+  saveLayout,
+  subscribeLayout,
+} from "./api";
+import { Canvas } from "./components/Canvas";
+import { Inspector, findComponent } from "./components/Inspector";
+import { Palette } from "./components/Palette";
+import {
+  blankScreens,
+  chromeMetrics,
+  clamp,
+  createBlankScreen,
+  findFreeSpot,
+  fromDocument,
+  instanceRect,
+  makeInstance,
+  nextScreenId,
+  overlaps,
+  presetFor,
+  sizeOf,
+  toDocument,
+  uid,
+  validateDraft,
+} from "./model";
+import type {
+  DraftInstance,
+  DraftScreen,
+  Hass,
+  LayoutDocument,
+  LayoutGetResult,
+  LayoutState,
+  PanelInfo,
+  Rect,
+  Registry,
+} from "./types";
+
+interface Notice {
+  kind: "ok" | "warn" | "error";
+  text: string;
+}
+
+function pickState(result: LayoutGetResult): LayoutState {
+  return {
+    connected: result.connected,
+    applied_revision: result.applied_revision,
+    registry_version: result.registry_version,
+    health: result.health,
+    last_validation_error: result.last_validation_error,
+  };
+}
+
+export function App({ hass }: { hass?: Hass }) {
+  const connection = hass?.connection;
+  const [registry, setRegistry] = useState<Registry | null>(null);
+  const [panels, setPanels] = useState<PanelInfo[]>([]);
+  const [entryId, setEntryId] = useState<string | null>(null);
+  const [status, setStatus] = useState<LayoutState | null>(null);
+  const [screens, setScreens] = useState<DraftScreen[]>([]);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [saved, setSaved] = useState<LayoutDocument | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [zoom, setZoom] = useState(() => {
+    const width = typeof window === "undefined" ? 1280 : window.innerWidth;
+    const fitted = Math.round(((width - 120) / 720) * 20) / 20;
+    return Math.min(0.9, Math.max(0.5, fitted));
+  });
+  const [showGrid, setShowGrid] = useState(true);
+
+  const registryRef = useRef<Registry | null>(null);
+  const entryRef = useRef<string | null>(null);
+  const dirtyRef = useRef(false);
+  const hassRef = useRef<Hass | undefined>(hass);
+
+  useEffect(() => {
+    hassRef.current = hass;
+  }, [hass]);
+  useEffect(() => {
+    dirtyRef.current = dirty;
+  }, [dirty]);
+  useEffect(() => {
+    entryRef.current = entryId;
+  }, [entryId]);
+
+  const panel = panels.find((item) => item.entry_id === entryId) ?? null;
+  const activeScreen =
+    screens.find((screen) => screen.key === activeKey) ?? screens[0] ?? null;
+  const selectedInstance =
+    activeScreen?.instances.find((instance) => instance.key === selectedKey) ??
+    null;
+  const selectedComponent = findComponent(
+    registry,
+    selectedInstance?.component ?? null,
+  );
+  const overlapKeys = useMemo(
+    () => overlaps(activeScreen?.instances ?? []),
+    [activeScreen],
+  );
+  const registryMismatch = Boolean(
+    status?.connected &&
+      status.registry_version &&
+      registry &&
+      status.registry_version !== registry.registry_version,
+  );
+
+  const loadPanel = useCallback(async (target: string, reg: Registry) => {
+    const client = hassRef.current;
+    if (!client) {
+      return;
+    }
+    const data = await fetchLayout(client, target);
+    const nextScreens = data.layout
+      ? fromDocument(data.layout, reg)
+      : blankScreens(reg);
+    setSaved(data.layout);
+    setStatus(pickState(data));
+    setScreens(nextScreens);
+    setActiveKey(nextScreens[0]?.key ?? null);
+    setSelectedKey(null);
+    setDirty(false);
+  }, []);
+
+  const refreshStatus = useCallback(async (target: string) => {
+    const client = hassRef.current;
+    if (!client) {
+      return;
+    }
+    const data = await fetchLayout(client, target);
+    setStatus(pickState(data));
+    setPanels((current) =>
+      current.map((item) =>
+        item.entry_id === target
+          ? {
+              ...item,
+              ...pickState(data),
+              has_layout: data.layout !== null,
+            }
+          : item,
+      ),
+    );
+  }, []);
+
+  useEffect(() => {
+    const client = hassRef.current;
+    if (!connection || !client) {
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    void (async () => {
+      try {
+        const cachedRegistry = registryRef.current;
+        const [panelResult, registryResult] = await Promise.all([
+          fetchPanels(client),
+          cachedRegistry
+            ? Promise.resolve(cachedRegistry)
+            : fetchRegistry(client),
+        ]);
+        if (cancelled) {
+          return;
+        }
+        registryRef.current = registryResult;
+        setRegistry(registryResult);
+        setPanels(panelResult.entries);
+        const target =
+          entryRef.current ?? panelResult.entries[0]?.entry_id ?? null;
+        entryRef.current = target;
+        setEntryId(target);
+        if (target) {
+          await loadPanel(target, registryResult);
+        } else {
+          setScreens([]);
+          setActiveKey(null);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setNotice({ kind: "error", text: errorMessage(error) });
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [connection, loadPanel]);
+
+  useEffect(() => {
+    const client = hassRef.current;
+    if (!connection || !client || !entryId) {
+      return;
+    }
+    let unsubscribe: (() => void) | undefined;
+    void subscribeLayout(client, (changed) => {
+      if (changed !== entryRef.current) {
+        return;
+      }
+      if (dirtyRef.current) {
+        void refreshStatus(changed);
+      } else if (registryRef.current) {
+        void loadPanel(changed, registryRef.current);
+      }
+    })
+      .then((cleanup) => {
+        unsubscribe = cleanup;
+      })
+      .catch((error: unknown) => {
+        setNotice({ kind: "error", text: errorMessage(error) });
+      });
+    return () => unsubscribe?.();
+  }, [connection, entryId, loadPanel, refreshStatus]);
+
+  useEffect(() => {
+    if (!dirty) {
+      return;
+    }
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  const mutateActive = useCallback(
+    (transform: (screen: DraftScreen) => DraftScreen) => {
+      setScreens((current) =>
+        current.map((screen) =>
+          screen.key === activeScreen?.key ? transform(screen) : screen,
+        ),
+      );
+      setDirty(true);
+    },
+    [activeScreen?.key],
+  );
+
+  const updateInstance = useCallback(
+    (key: string, rect: Rect) => {
+      mutateActive((screen) => ({
+        ...screen,
+        instances: screen.instances.map((instance) =>
+          instance.key === key ? { ...instance, ...rect } : instance,
+        ),
+      }));
+    },
+    [mutateActive],
+  );
+
+  const updateBinding = useCallback(
+    (key: string, slot: string, subject: string | null) => {
+      mutateActive((screen) => ({
+        ...screen,
+        instances: screen.instances.map((instance) => {
+          if (instance.key !== key) {
+            return instance;
+          }
+          const bindings = { ...(instance.bindings ?? {}) };
+          if (subject) {
+            bindings[slot] = subject;
+          } else {
+            delete bindings[slot];
+          }
+          return { ...instance, bindings };
+        }),
+      }));
+    },
+    [mutateActive],
+  );
+
+  const addComponent = useCallback(
+    (name: string, atX?: number, atY?: number) => {
+      if (!registry || !activeScreen) {
+        return;
+      }
+      const component = registry.components.find((item) => item.name === name);
+      if (!component || component.pinned || !component.placeable) {
+        return;
+      }
+      const size = sizeOf(component);
+      const rect =
+        atX !== undefined && atY !== undefined
+          ? { x: atX, y: atY, ...size }
+          : findFreeSpot(component, activeScreen.instances, registry);
+      const instance = makeInstance(component, registry, rect);
+      mutateActive((screen) => ({
+        ...screen,
+        instances: [...screen.instances, instance],
+      }));
+      setSelectedKey(instance.key);
+    },
+    [registry, activeScreen, mutateActive],
+  );
+
+  const addPreset = useCallback(() => {
+    if (!registry || !activeScreen) {
+      return;
+    }
+    const additions = presetFor(registry, activeScreen.instances);
+    if (additions.length === 0) {
+      setNotice({
+        kind: "warn",
+        text: "The home cards are unavailable or there is no room left on this screen.",
+      });
+      return;
+    }
+    mutateActive((screen) => ({
+      ...screen,
+      instances: [...screen.instances, ...additions],
+    }));
+    setNotice({
+      kind: "ok",
+      text: `Added ${additions.length} home card${additions.length === 1 ? "" : "s"}.`,
+    });
+  }, [registry, activeScreen, mutateActive]);
+
+  const deleteInstance = useCallback(
+    (key: string) => {
+      mutateActive((screen) => ({
+        ...screen,
+        instances: screen.instances.filter((instance) => instance.key !== key),
+      }));
+      setSelectedKey(null);
+    },
+    [mutateActive],
+  );
+
+  const duplicateInstance = useCallback(
+    (key: string) => {
+      if (!registry || !activeScreen) {
+        return;
+      }
+      const original = activeScreen.instances.find(
+        (instance) => instance.key === key,
+      );
+      if (!original || original.pinned) {
+        return;
+      }
+      const chrome = chromeMetrics(registry);
+      const rect = instanceRect(original);
+      const bottom = registry.limits.panel_height - chrome.bottom;
+      const copy: DraftInstance = {
+        ...original,
+        key: uid("instance"),
+        x: clamp(rect.x + 16, 0, registry.limits.panel_width - rect.w),
+        y: clamp(rect.y + 16, chrome.top, bottom - rect.h),
+        bindings: { ...(original.bindings ?? {}) },
+      };
+      mutateActive((screen) => ({
+        ...screen,
+        instances: [...screen.instances, copy],
+      }));
+      setSelectedKey(copy.key);
+    },
+    [registry, activeScreen, mutateActive],
+  );
+
+  const nudge = useCallback(
+    (dx: number, dy: number) => {
+      if (!registry || !activeScreen || !selectedKey) {
+        return;
+      }
+      const instance = activeScreen.instances.find(
+        (item) => item.key === selectedKey,
+      );
+      if (!instance || instance.pinned) {
+        return;
+      }
+      const chrome = chromeMetrics(registry);
+      const rect = instanceRect(instance);
+      const bottom = registry.limits.panel_height - chrome.bottom;
+      updateInstance(selectedKey, {
+        ...rect,
+        x: clamp(rect.x + dx, 0, registry.limits.panel_width - rect.w),
+        y: clamp(rect.y + dy, chrome.top, bottom - rect.h),
+      });
+    },
+    [registry, activeScreen, selectedKey, updateInstance],
+  );
+
+  const addScreen = useCallback(() => {
+    if (!registry || screens.length >= registry.limits.max_screens) {
+      return;
+    }
+    const screen = createBlankScreen(registry, nextScreenId(screens));
+    setScreens((current) => [...current, screen]);
+    setActiveKey(screen.key);
+    setSelectedKey(null);
+    setDirty(true);
+  }, [registry, screens]);
+
+  const renameScreen = useCallback(
+    (key: string, id: string) => {
+      setScreens((current) =>
+        current.map((screen) => (screen.key === key ? { ...screen, id } : screen)),
+      );
+      setDirty(true);
+    },
+    [],
+  );
+
+  const deleteScreen = useCallback(
+    (key: string) => {
+      if (screens.length <= 1) {
+        return;
+      }
+      if (!window.confirm("Delete this screen and its cards?")) {
+        return;
+      }
+      const index = screens.findIndex((screen) => screen.key === key);
+      const remaining = screens.filter((screen) => screen.key !== key);
+      setScreens(remaining);
+      if (activeKey === key) {
+        const next = remaining[Math.max(0, index - 1)];
+        setActiveKey(next?.key ?? null);
+        setSelectedKey(null);
+      }
+      setDirty(true);
+    },
+    [screens, activeKey],
+  );
+
+  const duplicateScreen = useCallback(
+    (key: string) => {
+      if (!registry || screens.length >= registry.limits.max_screens) {
+        return;
+      }
+      const source = screens.find((screen) => screen.key === key);
+      if (!source) {
+        return;
+      }
+      const copy: DraftScreen = {
+        key: uid("screen"),
+        id: nextScreenId(screens),
+        instances: source.instances.map((instance) => ({
+          ...instance,
+          key: uid("instance"),
+          bindings: { ...(instance.bindings ?? {}) },
+        })),
+      };
+      const index = screens.findIndex((screen) => screen.key === key);
+      setScreens((current) => [
+        ...current.slice(0, index + 1),
+        copy,
+        ...current.slice(index + 1),
+      ]);
+      setActiveKey(copy.key);
+      setSelectedKey(null);
+      setDirty(true);
+    },
+    [registry, screens],
+  );
+
+  const publish = useCallback(async () => {
+    const client = hassRef.current;
+    if (!client || !registry || !entryId || !panel || saving) {
+      return;
+    }
+    if (registryMismatch) {
+      setNotice({
+        kind: "error",
+        text:
+          "The panel runs a different component set. Update the panel " +
+          "firmware before publishing this layout.",
+      });
+      return;
+    }
+    const errors = validateDraft(screens, registry);
+    if (errors.length > 0) {
+      setNotice({ kind: "error", text: errors[0] });
+      return;
+    }
+    setSaving(true);
+    setNotice(null);
+    try {
+      const document = toDocument(screens, registry, saved, panel.device_id);
+      const result = await saveLayout(client, entryId, document);
+      setSaved(result.layout);
+      setDirty(false);
+      const data = await fetchLayout(client, entryId);
+      setStatus(pickState(data));
+      setPanels((current) =>
+        current.map((item) =>
+          item.entry_id === entryId
+            ? { ...item, ...pickState(data), has_layout: true, is_reset: false }
+            : item,
+        ),
+      );
+      setNotice({
+        kind: "ok",
+        text: result.pushed
+          ? `Published revision ${result.layout.revision} to the panel.`
+          : `Stored revision ${result.layout.revision}. The panel is offline (or on another registry) and will receive it when it connects.`,
+      });
+    } catch (error) {
+      setNotice({ kind: "error", text: errorMessage(error) });
+    } finally {
+      setSaving(false);
+    }
+  }, [
+    registry,
+    entryId,
+    panel,
+    saving,
+    registryMismatch,
+    screens,
+    saved,
+  ]);
+
+  const reset = useCallback(async () => {
+    const client = hassRef.current;
+    if (!client || !registry || !entryId || saving) {
+      return;
+    }
+    if (
+      !window.confirm(
+        "Reset this panel to its compiled-in default layout? The stored document will be discarded.",
+      )
+    ) {
+      return;
+    }
+    setSaving(true);
+    setNotice(null);
+    try {
+      const result = await resetLayout(client, entryId);
+      const fresh = blankScreens(registry);
+      setScreens(fresh);
+      setActiveKey(fresh[0]?.key ?? null);
+      setSelectedKey(null);
+      setSaved(null);
+      setDirty(false);
+      const data = await fetchLayout(client, entryId);
+      setStatus(pickState(data));
+      setPanels((current) =>
+        current.map((item) =>
+          item.entry_id === entryId
+            ? { ...item, ...pickState(data), has_layout: false, is_reset: true }
+            : item,
+        ),
+      );
+      setNotice({
+        kind: "ok",
+        text: result.pushed
+          ? "Reset sent. The panel is back on its compiled-in layout."
+          : "Reset stored. The panel will return to its compiled-in layout when it connects.",
+      });
+    } catch (error) {
+      setNotice({ kind: "error", text: errorMessage(error) });
+    } finally {
+      setSaving(false);
+    }
+  }, [registry, entryId, saving]);
+
+  const choosePanel = useCallback(
+    async (next: string) => {
+      if (next === entryId || !registry) {
+        return;
+      }
+      if (dirty && !window.confirm("Discard unsaved changes?")) {
+        return;
+      }
+      setEntryId(next);
+      entryRef.current = next;
+      setLoading(true);
+      setNotice(null);
+      try {
+        await loadPanel(next, registry);
+      } catch (error) {
+        setNotice({ kind: "error", text: errorMessage(error) });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [entryId, registry, dirty, loadPanel],
+  );
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void publish();
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)
+      ) {
+        return;
+      }
+      if (event.key === "Escape") {
+        setSelectedKey(null);
+        return;
+      }
+      if (!selectedKey) {
+        return;
+      }
+      if (event.key === "Delete" || event.key === "Backspace") {
+        event.preventDefault();
+        deleteInstance(selectedKey);
+        return;
+      }
+      const step = event.shiftKey ? 1 : 8;
+      const moves: Record<string, [number, number]> = {
+        ArrowLeft: [-step, 0],
+        ArrowRight: [step, 0],
+        ArrowUp: [0, -step],
+        ArrowDown: [0, step],
+      };
+      const move = moves[event.key];
+      if (move) {
+        event.preventDefault();
+        nudge(move[0], move[1]);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [publish, selectedKey, deleteInstance, nudge]);
+
+  if (!hass) {
+    return (
+      <div className="hp-app">
+        <div className="hp-empty">
+          <ha-icon icon="mdi:loading" />
+          <h2>Connecting to Home Assistant…</h2>
+        </div>
+      </div>
+    );
+  }
+
+  if (loading && !registry) {
+    return (
+      <div className="hp-app">
+        <div className="hp-empty">
+          <ha-icon icon="mdi:view-dashboard-edit" />
+          <h2>Loading the panel editor…</h2>
+        </div>
+      </div>
+    );
+  }
+
+  if (panels.length === 0) {
+    return (
+      <div className="hp-app">
+        <div className="hp-empty">
+          <ha-icon icon="mdi:tablet-dashboard" />
+          <h2>No paired panels</h2>
+          <p>
+            Pair a Habi Panel first, then return here to compose its screens.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const instances = activeScreen?.instances.filter((item) => !item.pinned) ?? [];
+  const overlapCount = overlapKeys.size;
+  const registryLabel = registry?.registry_version ?? "…";
+  const mismatchText =
+    "This panel reports registry " +
+    `${status?.registry_version ?? "unknown"} but the editor uses ${registryLabel}. ` +
+    "Update the panel firmware before publishing.";
+
+  return (
+    <div className="hp-app">
+      <header className="hp-toolbar">
+        <div className="hp-brand">
+          <ha-icon icon="mdi:view-dashboard-edit" />
+          <div>
+            <div className="hp-brand-title">Panel layout</div>
+            <div className="hp-brand-sub">
+              {panel?.name ?? "Habi Panel"}
+              {panels.length > 1 ? "" : " · WYSIWYG editor"}
+            </div>
+          </div>
+        </div>
+
+        {panels.length > 1 ? (
+          <select
+            className="hp-select"
+            value={entryId ?? ""}
+            onChange={(event) => void choosePanel(event.target.value)}
+            aria-label="Panel"
+          >
+            {panels.map((item) => (
+              <option value={item.entry_id} key={item.entry_id}>
+                {item.name}
+                {item.connected ? "" : " (offline)"}
+              </option>
+            ))}
+          </select>
+        ) : null}
+
+        <span className="hp-status">
+          <span
+            className={`hp-dot ${
+              status?.connected ? "online" : "offline"
+            }`}
+          />
+          {status?.connected ? "Panel online" : "Panel offline"}
+        </span>
+        {dirty ? (
+          <span className="hp-status">
+            <span className="hp-dot dirty" />
+            Unsaved changes
+          </span>
+        ) : null}
+
+        <span className="hp-spacer" />
+
+        <label className="hp-zoom">
+          Zoom
+          <input
+            type="range"
+            min={50}
+            max={125}
+            step={5}
+            value={Math.round(zoom * 100)}
+            onChange={(event) => setZoom(Number(event.target.value) / 100)}
+          />
+          <span>{Math.round(zoom * 100)}%</span>
+        </label>
+        <button
+          className={`hp-button small ${showGrid ? "" : "ghost"}`}
+          onClick={() => setShowGrid((value) => !value)}
+          title="Toggle the 8 px grid"
+        >
+          Grid
+        </button>
+        <button
+          className="hp-button small danger"
+          onClick={() => void reset()}
+          disabled={saving || !registry}
+        >
+          Reset to default
+        </button>
+        <button
+          className="hp-button primary"
+          onClick={() => void publish()}
+          disabled={saving || !activeScreen || registryMismatch}
+        >
+          {saving ? "Publishing…" : "Publish"}
+        </button>
+      </header>
+
+      {notice ? (
+        <div className={`hp-banner ${notice.kind}`}>
+          <ha-icon
+            icon={
+              notice.kind === "error"
+                ? "mdi:alert-circle"
+                : notice.kind === "warn"
+                  ? "mdi:alert"
+                  : "mdi:check-circle"
+            }
+          />
+          <span>{notice.text}</span>
+          <button
+            className="hp-button small ghost"
+            onClick={() => setNotice(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
+      {registryMismatch ? (
+        <div className="hp-banner warn">
+          <ha-icon icon="mdi:alert" />
+          <span>{mismatchText}</span>
+        </div>
+      ) : null}
+
+      {registry && activeScreen ? (
+        <div className="hp-workspace">
+          <Palette
+            registry={registry}
+            onAdd={(name) => addComponent(name)}
+            onPreset={addPreset}
+            disabled={saving}
+          />
+
+          <section className="hp-center">
+            <div className="hp-screenbar">
+              {screens.map((screen) => (
+                <button
+                  key={screen.key}
+                  className={`hp-tab ${
+                    screen.key === activeScreen.key ? "active" : ""
+                  }`}
+                  onClick={() => {
+                    setActiveKey(screen.key);
+                    setSelectedKey(null);
+                  }}
+                >
+                  {screen.id}
+                </button>
+              ))}
+              <button
+                className="hp-button small ghost"
+                onClick={addScreen}
+                disabled={
+                  saving || screens.length >= registry.limits.max_screens
+                }
+              >
+                + Screen
+              </button>
+            </div>
+
+            <Canvas
+              registry={registry}
+              instances={activeScreen.instances}
+              selectedKey={selectedKey}
+              overlapKeys={overlapKeys}
+              zoom={zoom}
+              showGrid={showGrid}
+              onSelect={setSelectedKey}
+              onUpdate={updateInstance}
+              onAdd={addComponent}
+              onDuplicate={duplicateInstance}
+            />
+          </section>
+
+          <Inspector
+            registry={registry}
+            screen={activeScreen}
+            instance={selectedInstance}
+            component={selectedComponent}
+            screens={screens}
+            overlaps={selectedKey !== null && overlapKeys.has(selectedKey)}
+            onUpdate={updateInstance}
+            onBinding={updateBinding}
+            onDelete={deleteInstance}
+            onDuplicate={duplicateInstance}
+            onRenameScreen={renameScreen}
+            onDuplicateScreen={duplicateScreen}
+            onDeleteScreen={deleteScreen}
+            onPreset={addPreset}
+          />
+        </div>
+      ) : (
+        <div className="hp-empty">
+          <ha-icon icon="mdi:view-dashboard-edit" />
+          <h2>{loading ? "Loading layout…" : "No screen selected"}</h2>
+        </div>
+      )}
+
+      <footer className="hp-footer">
+        <span>
+          Registry <strong>{registryLabel}</strong>
+        </span>
+        <span>
+          Panel registry{" "}
+          <strong>{status?.registry_version ?? "not reported"}</strong>
+        </span>
+        <span>
+          Saved <strong>{saved ? `r${saved.revision}` : "none"}</strong>
+        </span>
+        <span>
+          Applied{" "}
+          <strong>
+            {status?.applied_revision != null
+              ? `r${status.applied_revision}`
+              : "not reported"}
+          </strong>
+        </span>
+        <span>
+          Cards <strong>{instances.length}</strong>
+        </span>
+        <span>
+          Overlaps <strong>{overlapCount > 0 ? overlapCount : "none"}</strong>
+        </span>
+        {status?.health ? (
+          <span>
+            Health <strong>{status.health}</strong>
+          </span>
+        ) : null}
+        {!saved && !dirty ? (
+          <span>
+            No document stored — publish to replace the panel's compiled-in
+            layout.
+          </span>
+        ) : null}
+        {status?.last_validation_error ? (
+          <span style={{ color: "var(--error-color, #e07a6a)" }}>
+            Last error: {status.last_validation_error}
+          </span>
+        ) : null}
+      </footer>
+    </div>
+  );
+}

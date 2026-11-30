@@ -1,0 +1,87 @@
+import type {
+  Hass,
+  LayoutDocument,
+  LayoutGetResult,
+  PanelsResult,
+  Registry,
+} from "./types";
+
+export const WS = {
+  panels: "habi_panel/layout/panels",
+  registry: "habi_panel/registry/get",
+  get: "habi_panel/layout/get",
+  save: "habi_panel/layout/save",
+  reset: "habi_panel/layout/reset",
+} as const;
+
+export function fetchPanels(hass: Hass): Promise<PanelsResult> {
+  return hass.connection.sendMessagePromise<PanelsResult>({
+    type: WS.panels,
+  });
+}
+
+export function fetchRegistry(hass: Hass): Promise<Registry> {
+  return hass.connection.sendMessagePromise<Registry>({
+    type: WS.registry,
+  });
+}
+
+export function fetchLayout(
+  hass: Hass,
+  entryId: string,
+): Promise<LayoutGetResult> {
+  return hass.connection.sendMessagePromise<LayoutGetResult>({
+    type: WS.get,
+    entry_id: entryId,
+  });
+}
+
+export function saveLayout(
+  hass: Hass,
+  entryId: string,
+  layout: LayoutDocument,
+): Promise<{ layout: LayoutDocument; pushed: boolean }> {
+  return hass.connection.sendMessagePromise({
+    type: WS.save,
+    entry_id: entryId,
+    layout,
+  });
+}
+
+export function resetLayout(
+  hass: Hass,
+  entryId: string,
+): Promise<{ pushed: boolean }> {
+  return hass.connection.sendMessagePromise({
+    type: WS.reset,
+    entry_id: entryId,
+  });
+}
+
+export function subscribeLayout(
+  hass: Hass,
+  callback: (entryId: string) => void,
+): Promise<() => void> {
+  return hass.connection.subscribeEvents((event) => {
+    const entryId = event.data.entry_id;
+    if (typeof entryId === "string") {
+      callback(entryId);
+    }
+  }, "habi_panel_layout_updated");
+}
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  if (typeof error === "object" && error !== null) {
+    const record = error as Record<string, unknown>;
+    if (typeof record.message === "string") {
+      return record.message;
+    }
+    if (typeof record.code === "string") {
+      return record.code;
+    }
+  }
+  return String(error);
+}

@@ -106,6 +106,44 @@ class Registry:
         """The subject called ``name``, if the data model has it."""
         return self.subjects.get(name)
 
+    def as_dict(self) -> dict[str, Any]:
+        """The registry as the JSON shape consumed by editor frontends."""
+        components: list[dict[str, Any]] = []
+        for component in self.components.values():
+            entry: dict[str, Any] = {
+                "name": component.name,
+                "factory": component.factory,
+                "placeable": component.placeable,
+                "pinned": component.pinned,
+                "icon": component.icon,
+                "bindings": [
+                    {
+                        "slot": binding.slot,
+                        "type": binding.type,
+                        **(
+                            {"default": binding.default}
+                            if binding.default is not None
+                            else {}
+                        ),
+                    }
+                    for binding in component.bindings
+                ],
+            }
+            for key in ("default_size", "min_size", "max_size"):
+                size = getattr(component, key)
+                if size is not None:
+                    entry[key] = list(size)
+            components.append(entry)
+        return {
+            "schema_version": self.schema_version,
+            "registry_version": self.version,
+            "components": components,
+            "subjects": [
+                {"name": subject.name, "type": subject.type}
+                for subject in self.subjects.values()
+            ],
+        }
+
 
 def _parse_component(raw: Any, path: str) -> Component:
     if not isinstance(raw, dict):

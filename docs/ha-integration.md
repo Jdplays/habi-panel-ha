@@ -1,14 +1,16 @@
 # Home Assistant side (design)
 
-Status: phases 1, the relay half of phase 2, and the phase-3 layout
-backend implemented (pairing, session skeleton, live relay state and
-commands, registry pinning, document validation and storage, bootstrap
-on connect, save/reset services and admin WebSocket commands). The
-editor (phase 4) and the remaining HA-owned state channels are the
-plan. It covers everything that runs on the Home Assistant side: the
-custom integration and the WYSIWYG layout editor it ships. The firmware
-on the panel lives in the sibling repo **habi-panel**
-(`docs/panel-firmware.md`).
+Status: phases 1–4 implemented: pairing, session skeleton, the relay
+half of live state, registry pinning, document validation and storage,
+bootstrap on connect, save/reset services and admin WebSocket commands,
+and the WYSIWYG editor page (canvas, palette, move/resize/snap, bindings,
+publish, reset, duplicates and presets). The remaining HA-owned state
+channels (lights, climate, blinds, weather, notices, timers) are the
+plan. The editor's live preview currently uses the web renderer; the
+LVGL WASM renderer is a follow-up. This document covers everything that
+runs on the Home Assistant side: the custom integration and the
+WYSIWYG layout editor it ships. The firmware on the panel lives in the
+sibling repo **habi-panel** (`docs/panel-firmware.md`).
 
 The two sides share two contracts: the WebSocket session protocol and
 the layout document. This document is canonical for the document format;
@@ -564,6 +566,44 @@ UX:
   `status`) against the current unsaved revision, so a rejected document
   is visibly stuck at the old revision.
 
+### Editor implementation (phase 4)
+
+The page is a `panel_custom` panel at `/habi-panel-layout`, registered
+by `editor.py` and restricted to admins. Its TypeScript/React/Vite source
+lives in `frontend/`; `npm run build` writes the shipped bundle to
+`custom_components/habi_panel/static/habi-panel-editor.js`. The bundle is
+committed so HACS installs work without a Node toolchain.
+
+It talks only to admin WebSocket commands:
+
+- `habi_panel/layout/panels` lists paired panels with the same live state
+  as `layout/get`, plus `has_layout` / `is_reset` for the empty state.
+- `habi_panel/registry/get` returns the vendored registry (components,
+  bindings, subjects) and the document limits, so the palette and binding
+  dropdowns cannot drift from the Python validator.
+- `habi_panel/layout/get|save|reset` are the phase-3 commands.
+
+`EVENT_LAYOUT_UPDATED` (`habi_panel_layout_updated`) is fired on connect,
+disconnect, status, save, and reset. The page subscribes to it to keep
+the applied-revision indicator current without polling.
+
+The canvas snaps to an 8 px grid, clamps moved/resized cards to the band
+between the pinned chrome, and flags overlaps without blocking publish
+(the panel checks bounds, not overlap). Pinned chrome is inserted
+automatically on save. The inspector edits x/y/w/h and one dropdown per
+declared slot, filtered to subjects of the matching type. Duplicate
+(instance or screen), delete, keyboard nudge, the home-card preset, and
+reset-to-default are included.
+
+Preview rendering: this phase ships the fallback web renderer described
+above — the canvas draws cards from registry metadata and shows their
+bindings. The real `lved-runtime` WASM preview is a follow-up: the
+`preview-bin/lved-runtime.js` + `.wasm` build and the component XML still
+need to be vendored from the firmware repo and driven through the
+runtime's XML loading entry points. The editor keeps preview rendering
+separate from document editing so that change does not affect the
+contract.
+
 ## Security
 
 - **One authenticated channel.** Every panel↔HA byte travels over the
@@ -598,7 +638,11 @@ UX:
    persistence, status). The initial document covers the promoted home
    screen; promoting the remaining screens is follow-on work.
 4. **Editor:** canvas MVP (move/resize/publish) → bindings → polish
-   (duplicates, presets, reset-to-default).
+   (duplicates, presets, reset-to-default). — *Done:* the admin panel,
+   canvas with snapping/overlap flags, palette, pinned chrome, binding
+   inspector, publish/reset with revision tracking, duplicate/delete and
+   the home-card preset. The LVGL WASM live preview is the remaining
+   follow-up; the web renderer is in place.
 
 **Later — media:** camera selection and encoding settings, frame push
 over the session's `media` envelope.

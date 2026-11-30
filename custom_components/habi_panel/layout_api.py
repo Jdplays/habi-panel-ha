@@ -8,6 +8,7 @@ services, so validation and revision assignment cannot diverge.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import voluptuous as vol
@@ -24,6 +25,10 @@ GET_SCHEMA: Any = {
     vol.Required("type"): const.WS_TYPE_LAYOUT_GET,
     vol.Required("entry_id"): cv.string,
 }
+
+PANELS_SCHEMA: Any = {vol.Required("type"): const.WS_TYPE_LAYOUT_PANELS}
+
+REGISTRY_SCHEMA: Any = {vol.Required("type"): const.WS_TYPE_REGISTRY_GET}
 
 SAVE_SCHEMA: Any = {
     vol.Required("type"): const.WS_TYPE_LAYOUT_SAVE,
@@ -117,8 +122,70 @@ async def ws_reset_layout(
     )
 
 
+@websocket_api.require_admin
+@websocket_api.websocket_command(PANELS_SCHEMA)
+@websocket_api.async_response
+async def ws_list_panels(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """List paired panels with the live state the editor needs."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    entries: list[ConfigEntry] = list(hass.config_entries.async_entries(const.DOMAIN))
+    documents = await asyncio.gather(
+        *(manager.async_get_layout(entry) for entry in entries)
+    )
+    connection.send_result(
+        msg["id"],
+        {
+            "entries": [
+                {
+                    "entry_id": entry.entry_id,
+                    "name": entry.title,
+                    "device_id": entry.data.get(const.CONF_DEVICE_ID),
+                    **manager.layout_state(entry.entry_id),
+                    "has_layout": document is not None,
+                    "is_reset": await manager.layout_store.async_is_reset(
+                        entry.entry_id
+                    ),
+                }
+                for entry, document in zip(entries, documents, strict=True)
+            ]
+        },
+    )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(REGISTRY_SCHEMA)
+@websocket_api.async_response
+async def ws_get_registry(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return the vendored component registry plus the document limits."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    connection.send_result(
+        msg["id"],
+        {
+            **manager.registry.as_dict(),
+            "limits": {
+                "panel_width": const.PANEL_WIDTH,
+                "panel_height": const.PANEL_HEIGHT,
+                "max_screens": const.MAX_LAYOUT_SCREENS,
+                "max_instances": const.MAX_LAYOUT_INSTANCES,
+                "max_bytes": const.MAX_LAYOUT_BYTES,
+                "max_screen_id": 32,
+            },
+        },
+    )
+
+
 async def async_register_layout_commands(hass: HomeAssistant) -> None:
     """Register the editor's WebSocket commands (called from async_setup)."""
     websocket_api.async_register_command(hass, ws_get_layout)
     websocket_api.async_register_command(hass, ws_save_layout)
     websocket_api.async_register_command(hass, ws_reset_layout)
+    websocket_api.async_register_command(hass, ws_list_panels)
+    websocket_api.async_register_command(hass, ws_get_registry)

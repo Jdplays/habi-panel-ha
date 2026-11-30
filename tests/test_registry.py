@@ -85,6 +85,13 @@ def test_subjects_are_well_formed() -> None:
         assert subject["type"] in TYPES
 
 
+def test_editor_serialization_roundtrips() -> None:
+    """The payload served to the editor is the vendored registry unchanged."""
+    from custom_components.habi_panel.registry import load_registry
+
+    assert load_registry().as_dict() == _load("registry.json")
+
+
 def test_schemas_parse() -> None:
     for name in ("registry.schema.json", "component-meta.schema.json"):
         schema = _load(name)

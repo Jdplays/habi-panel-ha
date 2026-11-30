@@ -24,12 +24,19 @@ operations in Home Assistant are sent to the panel. The panel keeps
 working if Home Assistant is offline, and returns to its local relay
 page when a session is absent.
 
-Layout documents are now stored per panel, validated against the
-firmware's pinned component registry, and delivered on connect. Admin
-services (`habi_panel.save_layout`, `get_layout`, `reset_layout`) and
-matching admin WebSocket commands let a page save and push a layout; the
-WYSIWYG editor itself is still to come. Entity state for the richer
-panel UI remains a later phase.
+Layout documents are stored per panel, validated against the firmware's
+pinned component registry, and delivered on connect. Admin services
+(`habi_panel.save_layout`, `get_layout`, `reset_layout`) and matching
+admin WebSocket commands save and push a layout.
+
+The WYSIWYG editor is available at **Panel layout** in the sidebar
+(admin-only). It composes the panel's screens on a 720×720 canvas:
+drag, resize, snap, and flag overlaps; pick components from the palette;
+edit binding dropdowns; manage screens; and publish. It shows the
+revision the panel last applied, supports reset-to-default, duplicates,
+and a home-card preset. The editor uses a registry-driven web preview
+today; the real LVGL WASM preview is a follow-up. Entity state for the
+richer panel UI remains a later phase.
 
 Relay names, icons, areas and visibility use Home Assistant's standard
 entity settings (**Settings → Devices & services → Entities**).
@@ -67,7 +74,13 @@ python3.14 -m venv .venv
 .venv/bin/pip install -r requirements_test.txt
 .venv/bin/ruff check .
 .venv/bin/pytest
+
+cd frontend
+npm install
+npm run build
 ```
 
 The integration itself has no runtime dependencies beyond Home
 Assistant core; `requirements_test.txt` only pins the test tooling.
+The frontend build is committed under `custom_components/habi_panel/static/`,
+so only run it after changing `frontend/` and commit the result.

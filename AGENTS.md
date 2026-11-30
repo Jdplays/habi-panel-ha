@@ -10,8 +10,11 @@ This repository contains the Home Assistant side of Habi Panel.
   - `pairing.py` manages panel pairing and credentials.
   - `session.py` implements authenticated WebSocket sessions.
   - `switch.py` exposes the panel-advertised relays as switches.
+  - `editor.py` registers the admin-only frontend panel and serves the editor bundle.
+  - `static/` is the committed, built editor bundle; never hand-edit it.
   - `const.py` defines shared constants and protocol values.
   - `translations/` contains user-facing localized strings.
+- `frontend/` is the TypeScript + React + Vite source for the editor. Run `npm run build` there to regenerate `custom_components/habi_panel/static/`, and commit both.
 - `tests/` mirrors backend behavior with `test_*.py` modules. Shared fixtures live in `conftest.py`; `fake_panel.py` simulates panel hardware.
 - `docs/ha-integration.md` is the canonical Home Assistant architecture and protocol design.
 - The sibling `habi-panel` repository contains firmware and UI code.
@@ -26,9 +29,10 @@ This Python integration has no separate build step. Run commands from the reposi
 .venv/bin/pytest tests/test_session.py
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
+cd frontend && npm run build
 ```
 
-Use the full test suite before submitting changes. Run a focused test module while developing a specific feature.
+Use the full test suite before submitting changes. Run a focused test module while developing a specific feature. Rebuild the frontend bundle whenever you change `frontend/` and commit `custom_components/habi_panel/static/` with it.
 
 ## Coding Style & Naming Conventions
 

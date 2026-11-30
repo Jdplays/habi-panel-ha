@@ -30,7 +30,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.typing import ConfigType
 
-from . import const, layout_api, pairing, services, session
+from . import const, editor, layout_api, pairing, services, session
 from .session import SessionManager
 
 __all__ = ["DATA_KEY"]
@@ -45,6 +45,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await session.async_register_session_commands(hass)
     await layout_api.async_register_layout_commands(hass)
     await services.async_register_services(hass)
+    await editor.async_setup_editor(hass)
     return True
 
 

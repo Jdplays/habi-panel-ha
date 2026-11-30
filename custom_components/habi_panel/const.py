@@ -70,6 +70,20 @@ SERVICE_RESET_LAYOUT: Final = "reset_layout"
 WS_TYPE_LAYOUT_GET: Final = "habi_panel/layout/get"
 WS_TYPE_LAYOUT_SAVE: Final = "habi_panel/layout/save"
 WS_TYPE_LAYOUT_RESET: Final = "habi_panel/layout/reset"
+WS_TYPE_LAYOUT_PANELS: Final = "habi_panel/layout/panels"
+WS_TYPE_REGISTRY_GET: Final = "habi_panel/registry/get"
+
+# Event fired on the HA bus whenever a panel's layout status changes
+# (connect, disconnect, status report, save, reset). The editor page
+# subscribes so its applied-revision indicator stays current.
+EVENT_LAYOUT_UPDATED: Final = f"{DOMAIN}_layout_updated"
+
+# The editor is a custom frontend panel (``panel_custom``). Its module
+# and assets are served from the integration's ``static/`` directory.
+EDITOR_STATIC_URL: Final = "/habi_panel_static"
+EDITOR_MODULE: Final = "habi-panel-editor.js"
+EDITOR_ELEMENT: Final = "habi-panel-editor"
+EDITOR_PANEL_URL_PATH: Final = "habi-panel-layout"
 
 # ---------------------------------------------------------------------------
 # Session protocol message types.
