@@ -29,6 +29,25 @@ CONF_REFRESH_TOKEN_ID: Final = "refresh_token_id"  # for revocation
 CONF_DISCOVERY_HOST: Final = "host"
 CONF_DISCOVERY_PORT: Final = "port"
 
+# Capabilities the panel advertises about itself. They are learned during
+# pairing (so entities exist before the first session) and repeated in
+# ``hello`` (so a live session can be checked against the stored entry).
+# The shape is a JSON object; today it carries one key:
+#
+#   {"relays": 2}
+#
+# Panels are fixed hardware: the capability document is the source of
+# truth for how many relay entities Home Assistant creates.
+CONF_CAPABILITIES: Final = "capabilities"
+CAP_RELAYS: Final = "relays"
+DEFAULT_RELAY_COUNT: Final = 2
+MAX_RELAYS: Final = 16
+
+# Integration options. The test command card on the panel toggles one
+# Home Assistant entity that is *not* a panel relay (e.g. a lamp), which
+# proves the command round-trip independently of the relay state path.
+CONF_TEST_ENTITY: Final = "test_entity"
+
 # ---------------------------------------------------------------------------
 # Session protocol message types.
 #
@@ -45,9 +64,10 @@ TYPE_HELLO: Final = "habi_panel/hello"
 TYPE_STATUS: Final = "habi_panel/status"
 TYPE_UNPAIR: Final = "habi_panel/unpair"
 TYPE_BOOTSTRAP: Final = "habi_panel/bootstrap"  # phase 3
-TYPE_STATE: Final = "habi_panel/state"  # phase 2
-TYPE_COMMAND: Final = "habi_panel/command"  # phase 2
-TYPE_COMMAND_RESPONSE: Final = "habi_panel/command_response"  # phase 2
+TYPE_STATE: Final = "habi_panel/state"  # HA -> panel delta
+TYPE_RELAY_STATE: Final = "habi_panel/relay_state"  # panel -> HA report
+TYPE_COMMAND: Final = "habi_panel/command"  # panel -> HA request
+TYPE_COMMAND_RESPONSE: Final = "habi_panel/command_response"  # reserved
 TYPE_MEDIA: Final = "habi_panel/media"  # later
 
 # ---------------------------------------------------------------------------
@@ -63,6 +83,18 @@ ERR_IDENTITY_MISMATCH: Final = "identity_mismatch"
 
 # A message arrived out of protocol order (e.g. `status` before `hello`).
 ERR_PROTOCOL_ORDER: Final = "protocol_order"
+
+# Command errors raised by this integration (inside a successful result
+# envelope the standard WS code `invalid_format` still covers bad input).
+ERR_UNKNOWN_SUBCOMMAND: Final = "unknown_command"
+ERR_TEST_NOT_CONFIGURED: Final = "test_not_configured"
+ERR_TEST_TARGET_MISSING: Final = "test_target_missing"
+ERR_COMMAND_FAILED: Final = "command_failed"
+
+# A panel may report a different relay count than its pairing entry
+# advertised (firmware changed); the report is rejected rather than
+# silently reshaping entities.
+ERR_RELAY_COUNT_MISMATCH: Final = "relay_count_mismatch"
 
 # ---------------------------------------------------------------------------
 # Pairing.

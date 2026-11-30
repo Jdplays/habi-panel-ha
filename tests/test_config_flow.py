@@ -57,6 +57,7 @@ async def test_manual_flow_starts_challenge_then_accepts_pin(
     result = await _pair(hass, fake_panel)
     assert result["type"] == "create_entry"
     assert result["data"][const.CONF_DEVICE_ID] == fake_panel.device_id
+    assert result["data"][const.CONF_CAPABILITIES] == {"relays": 2}
 
 
 async def test_invalid_pin_stays_on_pin_step(

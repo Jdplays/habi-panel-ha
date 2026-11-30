@@ -4,8 +4,15 @@ from typing import Any, override
 from urllib.parse import urlsplit
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
+from homeassistant.core import callback
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.selector import EntitySelector, EntitySelectorConfig
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from . import const, pairing
@@ -66,10 +73,42 @@ def _default_ha_url(flow: ConfigFlow) -> str:
     return flow.hass.config.internal_url or flow.hass.config.external_url or ""
 
 
+class HabiPanelOptionsFlow(OptionsFlow):
+    """Configure integration-wide behaviour that is not per-entity."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if user_input is not None:
+            return self.async_create_entry(title="", data=user_input)
+
+        current = self.config_entry.options.get(const.CONF_TEST_ENTITY)
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(
+                        const.CONF_TEST_ENTITY,
+                        description={"suggested_value": current},
+                    ): EntitySelector(
+                        EntitySelectorConfig(
+                            domain=["light", "switch", "fan", "input_boolean"]
+                        )
+                    )
+                }
+            ),
+        )
+
+
 class HabiPanelConfigFlow(ConfigFlow, domain=const.DOMAIN):
     """Pair a discovered or manually addressed panel."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> HabiPanelOptionsFlow:
+        return HabiPanelOptionsFlow()
 
     def __init__(self) -> None:
         self._panel_url = ""

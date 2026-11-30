@@ -151,8 +151,15 @@ async def async_start_pairing(hass: HomeAssistant, panel_url: str) -> str:
 
 async def async_confirm_pin(
     hass: HomeAssistant, panel_url: str, challenge_id: str, pin: str
-) -> tuple[str, str]:
-    """Confirm the PIN and return ``(device_id, advertised_name)``."""
+) -> tuple[str, str, dict[str, Any]]:
+    """Confirm the PIN and return ``(device_id, advertised_name, capabilities)``.
+
+    ``capabilities`` is the panel's capability document (today
+    ``{"relays": 2}``). It is stored on the config entry so the relay
+    entities can be created before the first session; a panel that
+    predates capability advertisement yields an empty object and the
+    integration falls back to two relays.
+    """
     status, body = await _post(
         hass,
         panel_url,
@@ -162,8 +169,13 @@ async def async_confirm_pin(
     if _is_success(status):
         device_id = body.get("device_id")
         name = body.get("name")
+        capabilities = body.get(const.CONF_CAPABILITIES)
         if isinstance(device_id, str) and device_id:
-            return device_id, name if isinstance(name, str) and name else "Habi Panel"
+            return (
+                device_id,
+                name if isinstance(name, str) and name else "Habi Panel",
+                capabilities if isinstance(capabilities, dict) else {},
+            )
         raise PanelUnreachable("Panel returned an invalid confirmation response")
 
     _raise_pairing_error(body)
@@ -297,13 +309,14 @@ async def async_pair(
             const.CONF_HA_URL: ...,
             const.CONF_USER_ID: ...,        # non-sensitive ids only —
             const.CONF_REFRESH_TOKEN_ID: ...,  # never the token itself
+            const.CONF_CAPABILITIES: ...,   # e.g. {"relays": 2}
         }
 
     On any failure the created user/refresh token (if already minted)
     must be cleaned up so a failed pairing leaves no orphan identity
     behind in the auth store.
     """
-    device_id, advertised_name = await async_confirm_pin(
+    device_id, advertised_name, capabilities = await async_confirm_pin(
         hass, panel_url, challenge_id, pin
     )
     if not name:
@@ -334,4 +347,5 @@ async def async_pair(
         const.CONF_HA_URL: ha_url,
         const.CONF_USER_ID: user.id,
         const.CONF_REFRESH_TOKEN_ID: refresh_token.id,
+        const.CONF_CAPABILITIES: capabilities,
     }

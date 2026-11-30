@@ -1,16 +1,19 @@
 """The Habi Panel integration.
 
 Pairs Waveshare ESP32-P4 touch panels over per-panel token-authenticated
-WebSocket sessions on HA's WebSocket API, and (in later phases) feeds
-each panel its layout document and live entity state while receiving
-its commands.
+WebSocket sessions on HA's WebSocket API. Each panel advertises its
+fixed hardware (today two relays); the integration creates matching
+switch entities, mirrors the panel's authoritative relay state, sends
+state deltas when those switches are operated, and handles panel
+commands. The layout document and richer channels are later phases.
 
-Phase 1 (this): pairing + session skeleton.
+Scope:
   - ``async_setup``        one SessionManager per HA instance + the
                            session's WS commands (pairing/session glue
                            is global; see session.py).
-  - ``async_setup_entry``  no-op for now (phase 2 registers the
-                           entity-mapping state listeners here).
+  - ``async_setup_entry``  forwards the switch platform; the panel's
+                           relay entities start unavailable until its
+                           session sends ``hello``.
   - ``async_unload_entry`` non-destructive: a reload (config-entry
                            update, "Reload integration") must not touch
                            the pairing.
@@ -30,6 +33,7 @@ from .session import SessionManager
 __all__ = ["DATA_KEY"]
 
 DATA_KEY = const.DOMAIN
+PLATFORMS = ["switch"]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -40,13 +44,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up a paired panel.
+    """Set up a paired panel: its relay switches plus live state.
 
-    Phase 1 is intentionally a no-op: the session manager resolves
-    config entries on demand (a session announces itself by user), so
-    nothing here depends on setup order. Phase 2 will use this to
-    register the entity-change listeners that feed state deltas.
+    The session manager resolves config entries on demand (a session
+    announces itself by user), so entity platforms can be created before
+    the panel connects; they simply start unavailable until ``hello``.
     """
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
@@ -57,9 +61,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     integration" in the UI), so it must not have side effects: the
     panel keeps its credentials and its live session. Credentials are
     revoked in ``async_remove_entry``, which Home Assistant calls only
-    when the entry is deleted. Phase 2 will unload its platforms here.
+    when the entry is deleted.
     """
-    return True
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:

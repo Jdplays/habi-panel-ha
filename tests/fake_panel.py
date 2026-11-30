@@ -57,7 +57,11 @@ class FakePanel:
         )
         self.confirm_response: tuple[int, dict[str, Any]] = (
             200,
-            {"device_id": self.device_id, "name": "habi-panel-test"},
+            {
+                "device_id": self.device_id,
+                "name": "habi-panel-test",
+                "capabilities": {"relays": 2},
+            },
         )
         self.token_response: tuple[int, dict[str, Any]] = (200, {"ok": True})
         self.app.router.add_post(const.PAIR_START_ENDPOINT, self._handle_start)

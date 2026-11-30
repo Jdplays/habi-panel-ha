@@ -11,14 +11,18 @@ application surface of the session:
     ``status``   applied layout revision, session health, last
                  validation error (panel -> HA).
 
-    (``bootstrap`` / ``state`` / ``command`` / ``command_response``
-    arrive in phase 2-3 — see ``docs/ha-integration.md`` -> "The
-    session (HA side)").
+    ``relay_state`` panel -> HA authoritative relay state.
+    ``state``       HA -> panel relay deltas.
+    ``command``     panel -> HA request (today: the test-command card).
 
-Phase 1 scope: auth/identity check, status tracking, connect/disconnect
-tracking. There is intentionally no state push and no layout document
-yet — a freshly paired panel stays on its compiled-in UI until the
-later phases land (firmware phase 1 behaves the same).
+    (``bootstrap`` and ``media`` arrive in phase 3 and later — see
+    ``docs/ha-integration.md`` -> "The session (HA side)").
+
+Scope: auth/identity check, status tracking, connect/disconnect
+tracking, relay live state, and the test command. There is no layout
+document yet — a freshly paired panel stays on its compiled-in UI until
+the layout phase lands (the firmware behaves the same), but the relay
+cards are already driven by Home Assistant.
 """
 
 import datetime as dt
@@ -32,12 +36,20 @@ from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
 
 from . import const, pairing
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def relay_signal(entry_id: str) -> str:
+    """Dispatcher signal fired when a panel's relay state changes."""
+    return f"{const.DOMAIN}_relays_{entry_id}"
+
 
 # ---------------------------------------------------------------------------
 # Command schemas. The decorator plumbing below is load-bearing: the
@@ -51,11 +63,21 @@ _LOGGER = logging.getLogger(__name__)
 #     error messages.
 # ---------------------------------------------------------------------------
 
+CAPABILITIES_SCHEMA: Any = vol.Schema(
+    {
+        vol.Optional(const.CAP_RELAYS): vol.All(
+            int, vol.Range(min=0, max=const.MAX_RELAYS)
+        )
+    },
+    extra=vol.ALLOW_EXTRA,
+)
+
 HELLO_SCHEMA: Any = {
     vol.Required("type"): const.TYPE_HELLO,
     vol.Required("device"): cv.string,  # the panel's UUID
     vol.Optional("fw_version"): cv.string,
     vol.Optional("caps"): [cv.string],  # e.g. "media" (later phases)
+    vol.Optional("capabilities"): CAPABILITIES_SCHEMA,
 }
 
 STATUS_SCHEMA: Any = {
@@ -63,6 +85,18 @@ STATUS_SCHEMA: Any = {
     vol.Optional("applied_revision"): vol.Any(None, cv.positive_int),
     vol.Optional("health"): cv.string,  # "ok" | "degraded" | "safe_mode"
     vol.Optional("last_validation_error"): cv.string,
+}
+
+RELAY_STATE_SCHEMA: Any = {
+    vol.Required("type"): const.TYPE_RELAY_STATE,
+    vol.Required("relays"): vol.All(
+        [cv.boolean], vol.Length(min=0, max=const.MAX_RELAYS)
+    ),
+}
+
+COMMAND_SCHEMA: Any = {
+    vol.Required("type"): const.TYPE_COMMAND,
+    vol.Required("command"): cv.string,
 }
 
 UNPAIR_SCHEMA: Any = {vol.Required("type"): const.TYPE_UNPAIR}
@@ -95,6 +129,32 @@ async def ws_status(
 
 
 @websocket_api.ws_require_user(only_system_user=True)
+@websocket_api.websocket_command(RELAY_STATE_SCHEMA)
+@websocket_api.async_response
+async def ws_relay_state(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Panel reports its authoritative relay state (on connect or after a tap)."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    await manager.handle_relay_state(hass, connection, msg)
+
+
+@websocket_api.ws_require_user(only_system_user=True)
+@websocket_api.websocket_command(COMMAND_SCHEMA)
+@websocket_api.async_response
+async def ws_command(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Panel-originated command (today: the test-command card)."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    await manager.handle_command(hass, connection, msg)
+
+
+@websocket_api.ws_require_user(only_system_user=True)
 @websocket_api.websocket_command(UNPAIR_SCHEMA)
 @websocket_api.async_response
 async def ws_unpair(
@@ -121,6 +181,8 @@ async def async_register_session_commands(hass: HomeAssistant) -> None:
     """Register the session's custom commands (called from async_setup)."""
     websocket_api.async_register_command(hass, ws_hello)
     websocket_api.async_register_command(hass, ws_status)
+    websocket_api.async_register_command(hass, ws_relay_state)
+    websocket_api.async_register_command(hass, ws_command)
     websocket_api.async_register_command(hass, ws_unpair)
 
 
@@ -152,6 +214,7 @@ class PanelSession:
     connection: websocket_api.ActiveConnection
     status: PanelStatus = field(default_factory=PanelStatus)
     connected_at: dt.datetime | None = None
+    capabilities: dict[str, Any] = field(default_factory=dict)
 
 
 class SessionManager:
@@ -175,6 +238,65 @@ class SessionManager:
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
         self._sessions: dict[str, PanelSession] = {}
+        # Relay state is owned by the panel and survives a dropped session:
+        # the entity keeps its last known value (shown unavailable while
+        # offline) and the panel's post-hello report corrects it.
+        self._relay_states: dict[str, list[bool]] = {}
+
+    # -- relay state ----------------------------------------------------
+
+    @staticmethod
+    def relay_count(entry: ConfigEntry) -> int:
+        """How many relays the paired panel advertised."""
+        capabilities = entry.data.get(const.CONF_CAPABILITIES)
+        if isinstance(capabilities, dict):
+            relays = capabilities.get(const.CAP_RELAYS)
+            if (
+                isinstance(relays, int)
+                and not isinstance(relays, bool)
+                and 0 <= relays <= const.MAX_RELAYS
+            ):
+                return relays
+        return const.DEFAULT_RELAY_COUNT
+
+    def relay_states(self, entry_id: str) -> list[bool]:
+        """The last reported relay states for an entry (all off initially)."""
+        return self._relay_states.setdefault(entry_id, [False] * const.MAX_RELAYS)
+
+    def is_connected(self, entry_id: str) -> bool:
+        """Whether this entry currently has a live panel session."""
+        return entry_id in self._sessions
+
+    def _ensure_relay_states(self, entry: ConfigEntry) -> list[bool]:
+        """Trim/extend the cached state to the panel's advertised count."""
+        states = self.relay_states(entry.entry_id)
+        count = self.relay_count(entry)
+        if len(states) != count:
+            states = (states + [False] * count)[:count]
+            self._relay_states[entry.entry_id] = states
+        return states
+
+    async def async_set_relay(
+        self, entry: ConfigEntry, relay: int, enabled: bool
+    ) -> None:
+        """Send a relay change from Home Assistant to the panel.
+
+        The panel owns the hardware, so this is a delta, not a command:
+        the panel applies it to the GPIO and its next ``relay_state``
+        report (or the reconnect report) is authoritative. We update
+        the local cache optimistically so the HA UI responds promptly.
+        """
+        session = self.session_for_entry(entry.entry_id)
+        if session is None:
+            raise HomeAssistantError("The Habi Panel is offline")
+        states = self._ensure_relay_states(entry)
+        if not 0 <= relay < len(states):
+            raise HomeAssistantError(f"Relay {relay + 1} does not exist")
+        states[relay] = enabled
+        session.connection.send_message(
+            {"type": const.TYPE_STATE, "relays": list(states)}
+        )
+        async_dispatcher_send(self.hass, relay_signal(entry.entry_id))
 
     # -- lookups used by tests and later phases -------------------------
 
@@ -249,13 +371,31 @@ class SessionManager:
                 device_id=msg["device"],
                 connection=connection,
                 connected_at=dt_util.utcnow(),
+                capabilities=msg.get("capabilities") or {},
             )
             self._sessions[entry.entry_id] = session
             connection.subscriptions["habi_panel"] = functools.partial(
                 self._on_connection_closed, entry.entry_id, connection
             )
+        else:
+            session = current
+            if "capabilities" in msg:
+                session.capabilities = msg["capabilities"] or {}
 
+        self._ensure_relay_states(entry)
+        advertised = session.capabilities.get(const.CAP_RELAYS)
+        if advertised is not None and advertised != self.relay_count(entry):
+            _LOGGER.warning(
+                "Panel %s advertises %s relays but its entry has %s; "
+                "re-pair the panel to recreate its entities",
+                entry.entry_id,
+                advertised,
+                self.relay_count(entry),
+            )
         connection.send_result(msg["id"], {"ha_version": HA_VERSION})
+        # Entities become available now; the panel follows up with its
+        # authoritative relay_state report.
+        async_dispatcher_send(self.hass, relay_signal(entry.entry_id))
 
     async def handle_status(
         self,
@@ -282,6 +422,110 @@ class SessionManager:
                 setattr(session.status, field_name, msg[field_name])
         connection.send_result(msg["id"])
 
+    async def handle_relay_state(
+        self,
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        """Accept the panel's authoritative relay state report."""
+        session = self.session_for_connection(connection)
+        if session is None:
+            connection.send_error(
+                msg["id"],
+                const.ERR_PROTOCOL_ORDER,
+                "The panel must send hello before relay_state",
+            )
+            return
+
+        expected = self.relay_count(session.entry)
+        states = msg["relays"]
+        if len(states) != expected:
+            connection.send_error(
+                msg["id"],
+                const.ERR_RELAY_COUNT_MISMATCH,
+                f"Expected {expected} relay states, got {len(states)}",
+            )
+            return
+
+        self._relay_states[session.entry.entry_id] = list(states)
+        connection.send_result(msg["id"])
+        async_dispatcher_send(self.hass, relay_signal(session.entry.entry_id))
+
+    async def handle_command(
+        self,
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        """Dispatch a panel-originated command and answer on the same id."""
+        session = self.session_for_connection(connection)
+        if session is None:
+            connection.send_error(
+                msg["id"],
+                const.ERR_PROTOCOL_ORDER,
+                "The panel must send hello before command",
+            )
+            return
+
+        if msg["command"] != "test":
+            connection.send_error(
+                msg["id"],
+                const.ERR_UNKNOWN_SUBCOMMAND,
+                f"Unknown command: {msg['command']}",
+            )
+            return
+
+        await self._handle_test_command(hass, connection, msg, session)
+
+    async def _handle_test_command(
+        self,
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+        session: PanelSession,
+    ) -> None:
+        """Toggle the entity configured in the integration options."""
+        entity_id = session.entry.options.get(const.CONF_TEST_ENTITY)
+        if not entity_id:
+            connection.send_error(
+                msg["id"],
+                const.ERR_TEST_NOT_CONFIGURED,
+                "No test entity is configured in the Habi Panel options",
+            )
+            return
+
+        state = hass.states.get(entity_id)
+        if state is None:
+            connection.send_error(
+                msg["id"],
+                const.ERR_TEST_TARGET_MISSING,
+                f"Test entity {entity_id} does not exist",
+            )
+            return
+
+        try:
+            await hass.services.async_call(
+                "homeassistant",
+                "toggle",
+                {"entity_id": entity_id},
+                blocking=True,
+                context=connection.context(msg),
+            )
+        except HomeAssistantError as err:
+            connection.send_error(
+                msg["id"],
+                const.ERR_COMMAND_FAILED,
+                f"Could not toggle {entity_id}: {err}",
+            )
+            return
+
+        after = hass.states.get(entity_id)
+        result: dict[str, Any] = {"command": "test", "entity_id": entity_id}
+        if after is not None:
+            result["state"] = after.state
+        connection.send_result(msg["id"], result)
+
     def _on_connection_closed(
         self,
         entry_id: str,
@@ -291,7 +535,10 @@ class SessionManager:
         session = self._sessions.get(entry_id)
         if session is not None and session.connection is connection:
             self._sessions.pop(entry_id, None)
+            # Entities go unavailable; they keep their last known state.
+            async_dispatcher_send(self.hass, relay_signal(entry_id))
 
     def drop_entry(self, entry: ConfigEntry) -> None:
         """Forget a live session while unloading its config entry."""
         self._sessions.pop(entry.entry_id, None)
+        self._relay_states.pop(entry.entry_id, None)

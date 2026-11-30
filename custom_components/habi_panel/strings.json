@@ -61,5 +61,19 @@
       "already_configured": "This panel is already paired with Home Assistant.",
       "reauth_started": "This panel is unpaired. Enter the PIN it displays to pair it again."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Habi Panel options",
+        "description": "Choose the entity the panel's Test command card toggles. Relay names, icons and visibility are set in Home Assistant's entity settings.",
+        "data": {
+          "test_entity": "Test command entity"
+        },
+        "data_description": {
+          "test_entity": "A light, switch, fan or input boolean that is not one of this panel's relays."
+        }
+      }
+    }
   }
 }

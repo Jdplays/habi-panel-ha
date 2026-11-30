@@ -29,11 +29,29 @@ async def test_confirm_pin_returns_identity(
     identity = await pairing.async_confirm_pin(
         hass, fake_panel.url, fake_panel.challenge_id, "482 193"
     )
-    assert identity == (fake_panel.device_id, "habi-panel-test")
+    assert identity == (
+        fake_panel.device_id,
+        "habi-panel-test",
+        {"relays": 2},
+    )
     assert fake_panel.calls[-1] == PairingCall(
         const.PAIR_CONFIRM_ENDPOINT,
         {"challenge_id": fake_panel.challenge_id, "pin": "482193"},
     )
+
+
+async def test_confirm_pin_accepts_a_panel_without_capabilities(
+    hass: HomeAssistant, fake_panel, socket_enabled: None
+) -> None:
+    """An older panel omits capabilities; the entry falls back to two relays."""
+    fake_panel.confirm_response = (
+        200,
+        {"device_id": fake_panel.device_id, "name": "habi-panel-test"},
+    )
+    _, _, capabilities = await pairing.async_confirm_pin(
+        hass, fake_panel.url, fake_panel.challenge_id, "482193"
+    )
+    assert capabilities == {}
 
 
 @pytest.mark.parametrize(

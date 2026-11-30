@@ -9,6 +9,7 @@ This repository contains the Home Assistant side of Habi Panel.
   - `config_flow.py` handles UI configuration.
   - `pairing.py` manages panel pairing and credentials.
   - `session.py` implements authenticated WebSocket sessions.
+  - `switch.py` exposes the panel-advertised relays as switches.
   - `const.py` defines shared constants and protocol values.
   - `translations/` contains user-facing localized strings.
 - `tests/` mirrors backend behavior with `test_*.py` modules. Shared fixtures live in `conftest.py`; `fake_panel.py` simulates panel hardware.
