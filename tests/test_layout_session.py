@@ -141,6 +141,17 @@ async def test_status_records_revision_and_registry(
     assert session.status.applied_revision == 3
     assert session.status.registry_version == "0.1.0"
     assert session.registry_version == "0.1.0"
+
+    state = await hass.services.async_call(
+        const.DOMAIN,
+        const.SERVICE_GET_LAYOUT,
+        {"entry_id": paired_panel.entry_id},
+        blocking=True,
+        return_response=True,
+    )
+    assert state["connected"] is True
+    assert state["applied_revision"] == 3
+    assert state["registry_version"] == "0.1.0"
     await conn.close()
 
 
@@ -302,7 +313,10 @@ async def test_ws_layout_roundtrip(
     await client.send_json(
         {"id": 1, "type": const.WS_TYPE_LAYOUT_GET, "entry_id": entry_id}
     )
-    assert (await client.receive_json())["result"]["layout"] is None
+    first = await client.receive_json()
+    assert first["result"]["layout"] is None
+    assert first["result"]["connected"] is False
+    assert first["result"]["applied_revision"] is None
 
     await client.send_json(
         {

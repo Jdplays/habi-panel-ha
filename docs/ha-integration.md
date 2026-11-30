@@ -400,10 +400,11 @@ changed two ways, both admin-only:
 - Services: `habi_panel.save_layout`, `habi_panel.get_layout`,
   `habi_panel.reset_layout`, each taking `entry_id` (and `layout` for
   save). Save returns the stored document and whether it reached a live
-  panel.
+  panel; get also returns `connected`, `applied_revision`, `health`,
+  `last_validation_error`, and `registry_version`.
 - Admin WebSocket commands: `habi_panel/layout/save`,
   `habi_panel/layout/get`, `habi_panel/layout/reset`. A future editor
-  page calls these directly.
+  page calls these directly; get has the same shape as the service.
 
 The revision is assigned by HA (`previous + 1`, starting at 1); callers
 never supply it. Validation failure is a `ServiceValidationError`

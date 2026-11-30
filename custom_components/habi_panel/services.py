@@ -63,7 +63,10 @@ async def async_register_services(hass: HomeAssistant) -> None:
         await _require_admin(hass, call.context)
         manager: SessionManager = hass.data[const.DOMAIN]
         entry = entry_for(hass, call.data["entry_id"])
-        return {"layout": await manager.async_get_layout(entry)}
+        return {
+            **manager.layout_state(entry.entry_id),
+            "layout": await manager.async_get_layout(entry),
+        }
 
     async def handle_reset(call: ServiceCall) -> dict[str, Any]:
         await _require_admin(hass, call.context)

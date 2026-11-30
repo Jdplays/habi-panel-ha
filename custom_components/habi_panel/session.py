@@ -330,6 +330,25 @@ class SessionManager:
         """The stored layout document, or ``None`` when HA has none."""
         return await self.layout_store.async_load(entry.entry_id)
 
+    def layout_state(self, entry_id: str) -> dict[str, Any]:
+        """What the panel last reported, for the editor's revision indicator."""
+        session = self.session_for_entry(entry_id)
+        if session is None:
+            return {
+                "connected": False,
+                "applied_revision": None,
+                "registry_version": None,
+                "health": None,
+                "last_validation_error": None,
+            }
+        return {
+            "connected": True,
+            "applied_revision": session.status.applied_revision,
+            "registry_version": session.registry_version or self.registry.version,
+            "health": session.status.health,
+            "last_validation_error": session.status.last_validation_error,
+        }
+
     async def async_save_layout(
         self, entry: ConfigEntry, document: dict[str, Any]
     ) -> tuple[dict[str, Any], bool]:

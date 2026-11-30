@@ -67,7 +67,13 @@ async def ws_get_layout(
     if entry is None:
         return
     manager: SessionManager = hass.data[const.DOMAIN]
-    connection.send_result(msg["id"], {"layout": await manager.async_get_layout(entry)})
+    connection.send_result(
+        msg["id"],
+        {
+            **manager.layout_state(entry.entry_id),
+            "layout": await manager.async_get_layout(entry),
+        },
+    )
 
 
 @websocket_api.require_admin
