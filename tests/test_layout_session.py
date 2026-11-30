@@ -271,6 +271,40 @@ async def test_reset_service_pushes_reset_and_forgets(
     await conn.close()
 
 
+async def test_reset_while_offline_is_delivered_on_connect(
+    hass: HomeAssistant,
+    paired_panel: MockConfigEntry,
+    panel_identity,
+    connect_panel,
+) -> None:
+    """A reset is remembered and reaches a panel that is offline."""
+    await _manager(hass).async_save_layout(
+        paired_panel, _document(panel_identity.device_id)
+    )
+    result = await hass.services.async_call(
+        const.DOMAIN,
+        const.SERVICE_RESET_LAYOUT,
+        {"entry_id": paired_panel.entry_id},
+        blocking=True,
+        return_response=True,
+    )
+    assert result["pushed"] is False
+
+    conn = await connect_panel(hass.http.app, panel_identity.access_token)
+    await _hello(conn, panel_identity.device_id)
+    assert await conn.next_message() == {
+        "type": const.TYPE_BOOTSTRAP,
+        "layout": None,
+    }
+    await conn.close()
+
+    # A save after the reset continues the revision sequence.
+    saved, _ = await _manager(hass).async_save_layout(
+        paired_panel, _document(panel_identity.device_id)
+    )
+    assert saved["revision"] == 2
+
+
 async def test_save_service_requires_admin(
     hass: HomeAssistant, paired_panel: MockConfigEntry, panel_identity
 ) -> None:

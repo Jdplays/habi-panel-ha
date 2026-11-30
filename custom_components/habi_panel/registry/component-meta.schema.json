@@ -58,7 +58,11 @@
       "required": ["slot", "type"],
       "properties": {
         "slot": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
-        "type": { "enum": ["int", "string", "float"] }
+        "type": { "enum": ["int", "string", "float"] },
+        "default": {
+          "type": "string",
+          "description": "Subject the compiled component binds by default."
+        }
       }
     }
   }

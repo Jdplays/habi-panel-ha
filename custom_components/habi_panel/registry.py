@@ -57,6 +57,7 @@ class BindingSlot:
 
     slot: str
     type: str
+    default: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +132,10 @@ def _parse_component(raw: Any, path: str) -> Component:
         slot_type = binding.get("type")
         if slot_type not in BINDING_TYPES:
             _fail(f"{binding_path}.type", f"expected one of {sorted(BINDING_TYPES)}")
-        bindings.append(BindingSlot(slot=slot, type=slot_type))
+        default = binding.get("default")
+        if default is not None:
+            default = _string(default, f"{binding_path}.default")
+        bindings.append(BindingSlot(slot=slot, type=slot_type, default=default))
 
     sizes: dict[str, tuple[int, int] | None] = {
         "default_size": None,

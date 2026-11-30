@@ -362,15 +362,7 @@ class SessionManager:
             raise layout.LayoutError("document: expected an object")
 
         async with self._layout_lock(entry.entry_id):
-            previous = await self.layout_store.async_load(entry.entry_id)
-            revision = 1
-            if previous is not None:
-                previous_revision = previous.get("revision")
-                if isinstance(previous_revision, int) and not isinstance(
-                    previous_revision, bool
-                ):
-                    revision = previous_revision + 1
-
+            revision = await self.layout_store.async_last_revision(entry.entry_id) + 1
             device_id = entry.data[const.CONF_DEVICE_ID]
             candidate = dict(document)
             candidate["schema_version"] = const.LAYOUT_SCHEMA_VERSION
@@ -386,10 +378,12 @@ class SessionManager:
         """Forget the stored document and tell a live panel to revert.
 
         The reset bootstrap carries no layout, so the panel clears its
-        persisted document and loads its compiled-in default screen.
+        persisted document and loads its compiled-in default screen. The
+        marker is stored so a panel that is offline receives it on its
+        next connection.
         """
         async with self._layout_lock(entry.entry_id):
-            await self.layout_store.async_remove(entry.entry_id)
+            await self.layout_store.async_mark_reset(entry.entry_id)
         session = self.session_for_entry(entry.entry_id)
         if session is None:
             return False
@@ -404,7 +398,11 @@ class SessionManager:
     async def _async_send_bootstrap(
         self, entry: ConfigEntry, session: PanelSession
     ) -> bool:
-        """Send the stored document after ``hello``, if it is still valid."""
+        """Send the stored document (or reset) after ``hello``."""
+        if await self.layout_store.async_is_reset(entry.entry_id):
+            session.connection.send_message(layout.encode_reset())
+            return True
+
         document = await self.layout_store.async_load(entry.entry_id)
         if document is None:
             return False

@@ -45,7 +45,11 @@
       "required": ["slot", "type"],
       "properties": {
         "slot": { "$ref": "#/$defs/name" },
-        "type": { "enum": ["int", "string", "float"] }
+        "type": { "enum": ["int", "string", "float"] },
+        "default": {
+          "type": "string",
+          "description": "Subject the compiled component binds by default; the initial document export uses it."
+        }
       }
     },
     "component": {

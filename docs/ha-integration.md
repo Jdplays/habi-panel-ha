@@ -375,11 +375,14 @@ apply and is authoritative):
   `layout` as sent; the panel hashes the same bytes off the wire. No
   canonical-JSON encoding is required on either side.
 
-Prerequisites in the firmware repo: the current home cards are inline
-`lv_button`s in `screens/home.xml` (`main_light_widget`, `heating_widget`,
-`blinds_widget`) and must be promoted to first-class `<component>` files
-(`main_light_card`, `heating_card`, `blinds_card`, suggested names) so
-the editor can place them. Modal components (`light_controls`,
+The home cards are now first-class components in the firmware repo:
+`main_light_card`, `heating_card`, and `blinds_card`, with declared
+slots and default subjects. `ui/habi_ui/tools/export_layout.py` reads
+`screens/home.xml` and writes the initial document
+(`dist/default_layout.json`). Screens whose content is still inline
+(`rooms`, `scenes`, `lights`, `cameras`, `local_control`, `pairing`) are
+skipped by the exporter, so the panel keeps their compiled screens until
+those widgets are promoted too. Modal components (`light_controls`,
 `heating_controls`, …) are **not** placeable instances; they stay
 invoked by the runtime from component events, exactly as today. Later,
 the camera screen's placeholder becomes a placeable `camera_card` whose
@@ -413,9 +416,10 @@ an offline panel is stored and sent on its next `hello`. If a live
 panel reports a different `registry_version`, the document is stored but
 not pushed (`pushed: false`) and a warning names the mismatch.
 
-`reset_layout` deletes the stored document and sends
+`reset_layout` stores an explicit reset marker and sends
 `{"type":"habi_panel/bootstrap","layout":null}` to a live panel, which
-clears its persisted layout and returns to the compiled-in default.
+clears its persisted layout and returns to the compiled-in default. A
+panel that is offline receives the reset on its next connect.
 
 ## The component registry
 
@@ -449,7 +453,7 @@ and SHA-256 of each file). `scripts/sync_registry.py` refreshes the copy;
 ```json
 {
   "schema_version": 1,
-  "registry_version": "0.1.0",
+  "registry_version": "0.2.0",
   "components": [
     {
       "name": "context_header",
@@ -606,11 +610,12 @@ UX:
    come.
 3. **Layout:** registry export (firmware repo) and its vendored snapshot
    here, document format, validation, initial export from
-   `screens/*.xml`, save-and-push; the bootstrap carries it. — *HA
-   backend done:* pinned registry, codec/validation, per-panel storage,
-   bootstrap on connect, revision assignment, save/reset services and
-   admin WS commands. The initial export from `screens/*.xml` and the
-   firmware validator/apply path are still to come.
+   `screens/*.xml`, save-and-push; the bootstrap carries it. — *Done:*
+   the HA backend (registry, codec/validation, storage, bootstrap,
+   revision tracking, services/admin WS) and the firmware channel
+   (validator, generated factory table, apply/swap, partition
+   persistence, status). The initial document covers the promoted home
+   screen; promoting the remaining screens is follow-on work.
 4. **Editor:** canvas MVP (move/resize/publish) → bindings → polish
    (duplicates, presets, reset-to-default).
 

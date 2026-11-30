@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "registry_version": "0.1.0",
+  "registry_version": "0.2.0",
   "components": [
     {
       "name": "blind_controls",
@@ -27,6 +27,42 @@
       "bindings": []
     },
     {
+      "name": "blinds_card",
+      "factory": "blinds_card_create",
+      "placeable": true,
+      "pinned": false,
+      "icon": "mdi:blinds",
+      "bindings": [
+        {
+          "slot": "closed",
+          "type": "int",
+          "default": "blind_closed"
+        },
+        {
+          "slot": "moving",
+          "type": "int",
+          "default": "blind_moving"
+        },
+        {
+          "slot": "position",
+          "type": "int",
+          "default": "blind_position"
+        }
+      ],
+      "default_size": [
+        332,
+        244
+      ],
+      "min_size": [
+        280,
+        200
+      ],
+      "max_size": [
+        400,
+        300
+      ]
+    },
+    {
       "name": "context_header",
       "factory": "context_header_create",
       "placeable": true,
@@ -47,6 +83,42 @@
       ]
     },
     {
+      "name": "heating_card",
+      "factory": "heating_card_create",
+      "placeable": true,
+      "pinned": false,
+      "icon": "mdi:radiator",
+      "bindings": [
+        {
+          "slot": "active",
+          "type": "int",
+          "default": "heating_active"
+        },
+        {
+          "slot": "target",
+          "type": "string",
+          "default": "target_text"
+        },
+        {
+          "slot": "temperature",
+          "type": "string",
+          "default": "inside_text"
+        }
+      ],
+      "default_size": [
+        324,
+        244
+      ],
+      "min_size": [
+        280,
+        200
+      ],
+      "max_size": [
+        400,
+        300
+      ]
+    },
+    {
       "name": "heating_controls",
       "factory": "heating_controls_create",
       "placeable": false,
@@ -61,6 +133,37 @@
       "pinned": false,
       "icon": "mdi:lightbulb",
       "bindings": []
+    },
+    {
+      "name": "main_light_card",
+      "factory": "main_light_card_create",
+      "placeable": true,
+      "pinned": false,
+      "icon": "mdi:lightbulb",
+      "bindings": [
+        {
+          "slot": "brightness",
+          "type": "int",
+          "default": "brightness"
+        },
+        {
+          "slot": "on",
+          "type": "int",
+          "default": "lights_on"
+        }
+      ],
+      "default_size": [
+        672,
+        148
+      ],
+      "min_size": [
+        320,
+        120
+      ],
+      "max_size": [
+        672,
+        244
+      ]
     },
     {
       "name": "navigation_dock",

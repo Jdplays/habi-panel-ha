@@ -253,14 +253,46 @@ class LayoutStore:
         )
 
     async def async_load(self, entry_id: str) -> dict[str, Any] | None:
-        """The stored document, or ``None`` when HA has no layout."""
+        """The stored document, or ``None`` when HA has no layout.
+
+        A reset marker (``{"layout": null}``) also returns ``None``; see
+        :meth:`async_is_reset` to distinguish it from "never saved".
+        """
         data = await self._store(entry_id).async_load()
-        return data if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        if "layout" in data:
+            document = data["layout"]
+            return document if isinstance(document, dict) else None
+        # Legacy/unwrapped form: the stored object is the document itself.
+        return data
+
+    async def async_is_reset(self, entry_id: str) -> bool:
+        """Whether the stored state is an explicit reset (not "never saved")."""
+        data = await self._store(entry_id).async_load()
+        return isinstance(data, dict) and "layout" in data and data["layout"] is None
+
+    async def async_last_revision(self, entry_id: str) -> int:
+        """The last stored revision (0 when there is none)."""
+        data = await self._store(entry_id).async_load()
+        if not isinstance(data, dict):
+            return 0
+        revision = data.get("revision")
+        if isinstance(revision, int) and not isinstance(revision, bool):
+            return revision
+        return 0
 
     async def async_save(self, entry_id: str, document: dict[str, Any]) -> None:
         """Store the document for the next bootstrap and reconnect."""
-        await self._store(entry_id).async_save(document)
+        await self._store(entry_id).async_save(
+            {"layout": document, "revision": document.get("revision", 0)}
+        )
+
+    async def async_mark_reset(self, entry_id: str) -> None:
+        """Remember an explicit reset so it reaches a panel that is offline."""
+        revision = await self.async_last_revision(entry_id)
+        await self._store(entry_id).async_save({"layout": None, "revision": revision})
 
     async def async_remove(self, entry_id: str) -> None:
-        """Forget the document (used on reset and entry removal)."""
+        """Forget the document (used on entry removal)."""
         await self._store(entry_id).async_remove()
