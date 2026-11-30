@@ -45,8 +45,8 @@ habi-ha/
     │                      #   side): the three-step challenge/PIN exchange,
     │                      #   token issuance and delivery
     ├── session.py         # per-panel WS session: auth verification,
-    │                      #   bootstrap, delta push, command dispatch,
-    │                      #   media push, status tracking
+    │                      #   bootstrap, delta push, media push,
+    │                      #   status tracking
     ├── switch.py          # panel-advertised relay switches (live state)
     ├── layout.py          # document codec: validation, checksum, revision,
     │                      #   registry checks
@@ -56,7 +56,6 @@ habi-ha/
     ├── registry/          # vendored registry.json + schema + globals.xml,
     │                      #   pinned by VERSION; never hand-edited
     ├── state.py           # mapped HA entities → data channels → deltas
-    ├── commands.py        # panel commands → HA service calls → responses
     ├── media.py           # (later) cameras → encoding settings → frames
     ├── editor.py          # frontend panel registration (PanelBootstrap)
     ├── services.yaml      # e.g. habi_panel.reload
@@ -116,19 +115,17 @@ Sequence:
    change made in Home Assistant on a panel-owned channel is sent as a
    delta too; the panel applies it to the hardware and reports the
    result.
-4. **Commands (panel → HA, with response).** A user action that is not
-   a panel-owned channel (today the test-command card) is a request;
-   Home Assistant executes the real service and answers ok/error on the
-   same id.
-5. **Media (later, HA → panel).** Binary frames: stream id, sequence
+4. **Media (later, HA → panel).** Binary frames: stream id, sequence
    number, codec, JPEG payload. The server chooses size/rate/quality;
    the panel stays a dumb decoder (panel document).
-6. **Status (panel → HA).** Applied layout revision and registry
+5. **Status (panel → HA).** Applied layout revision and registry
    version, session health, last validation error — surfaced in the
    integration UI and used by the editor's applied-revision indicator.
 
 A dropped session marks the panel offline and stops pushes; the next
-reconnect re-bootstraps.
+reconnect re-bootstraps. While the session is absent the panel shows its
+local relay page (after a short grace period), then returns to the
+stored layout when HA reconnects and bootstraps it.
 
 ### The wire (pinned, HA 2026.10)
 
@@ -161,12 +158,11 @@ codes (`unauthorized`, `invalid_format`, `unknown_command`,
 `not_allowed`, ...) plus the integration's own `identity_mismatch`
 (a `hello` declared a device id the token does not belong to — the
 token is revoked, the panel drops back to onboarding),
-`protocol_order` (a message arrived before its `hello`),
+`protocol_order` (a message arrived before its `hello`), and
 `relay_count_mismatch` (a `relay_state` report does not match the
-advertised relay count), and the command errors
-`test_not_configured` / `test_target_missing` / `command_failed`.
+advertised relay count).
 
-## Live state and commands (phase 2)
+## Live state (phase 2)
 
 ### Capabilities
 
@@ -206,22 +202,6 @@ The panel owns the relay hardware and its state:
 
 Neither side loops: the panel reports only real changes, and Home
 Assistant sends deltas only for service calls, not for state reports.
-
-### The test-command card
-
-The panel's local screen has a third card that proves the command path
-on an entity the panel does not own. Integration options choose one
-`light`, `switch`, `fan` or `input_boolean`; the card sends:
-
-```json
-{ "id": 7, "type": "habi_panel/command", "command": "test" }
-```
-
-Home Assistant calls `homeassistant.toggle` on the configured entity and
-answers with the normal `result` envelope. The panel renders the
-outcome on the card. A missing option or target is a command error
-(`test_not_configured` / `test_target_missing`), so a misconfiguration
-is visible on the glass rather than silently ignored.
 
 ## Per-panel identity and pairing
 
@@ -310,10 +290,8 @@ There are two kinds of channel:
   unmapped channels keep their panel-local behaviour.
 
 - HA entity change → `state.py` formats a compact delta for the mapped
-  channel → session push.
-- Panel command → `commands.py` dispatches the mapped entity's service →
-  response. The panel-owned hardware path uses `relay_state` reports in
-  the other direction instead.
+  channel → session push. The panel-owned hardware path uses
+  `relay_state` reports in the other direction instead.
 
 ## The layout document (canonical format)
 
@@ -605,11 +583,10 @@ UX:
 
 1. **Pairing and session skeleton:** config flow, pairing endpoint,
    token issuance, session with auth/identity check, status tracking.
-2. **Live state:** entity mapping in the config flow, state deltas,
-   command dispatch and responses. — *Relay half done:* capability
-   advertisement, panel-owned `relay_state` reports, switch entities,
-   HA→panel state deltas, availability, and the configurable
-   test-command card. The remaining HA-owned channels (lights, climate,
+2. **Live state:** entity mapping in the config flow, state deltas. —
+   *Relay half done:* capability advertisement, panel-owned
+   `relay_state` reports, switch entities, HA→panel state deltas, and
+   availability. The remaining HA-owned channels (lights, climate,
    blinds, weather, notices, timers) and their mapping UI are still to
    come.
 3. **Layout:** registry export (firmware repo) and its vendored snapshot

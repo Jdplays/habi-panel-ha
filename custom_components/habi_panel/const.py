@@ -43,11 +43,6 @@ CAP_RELAYS: Final = "relays"
 DEFAULT_RELAY_COUNT: Final = 2
 MAX_RELAYS: Final = 16
 
-# Integration options. The test command card on the panel toggles one
-# Home Assistant entity that is *not* a panel relay (e.g. a lamp), which
-# proves the command round-trip independently of the relay state path.
-CONF_TEST_ENTITY: Final = "test_entity"
-
 # ---------------------------------------------------------------------------
 # Layout document contract (phase 3).
 #
@@ -91,11 +86,9 @@ WS_TYPE_LAYOUT_RESET: Final = "habi_panel/layout/reset"
 TYPE_HELLO: Final = "habi_panel/hello"
 TYPE_STATUS: Final = "habi_panel/status"
 TYPE_UNPAIR: Final = "habi_panel/unpair"
-TYPE_BOOTSTRAP: Final = "habi_panel/bootstrap"  # phase 3
+TYPE_BOOTSTRAP: Final = "habi_panel/bootstrap"
 TYPE_STATE: Final = "habi_panel/state"  # HA -> panel delta
 TYPE_RELAY_STATE: Final = "habi_panel/relay_state"  # panel -> HA report
-TYPE_COMMAND: Final = "habi_panel/command"  # panel -> HA request
-TYPE_COMMAND_RESPONSE: Final = "habi_panel/command_response"  # reserved
 TYPE_MEDIA: Final = "habi_panel/media"  # later
 
 # ---------------------------------------------------------------------------
@@ -111,13 +104,6 @@ ERR_IDENTITY_MISMATCH: Final = "identity_mismatch"
 
 # A message arrived out of protocol order (e.g. `status` before `hello`).
 ERR_PROTOCOL_ORDER: Final = "protocol_order"
-
-# Command errors raised by this integration (inside a successful result
-# envelope the standard WS code `invalid_format` still covers bad input).
-ERR_UNKNOWN_SUBCOMMAND: Final = "unknown_command"
-ERR_TEST_NOT_CONFIGURED: Final = "test_not_configured"
-ERR_TEST_TARGET_MISSING: Final = "test_target_missing"
-ERR_COMMAND_FAILED: Final = "command_failed"
 
 # A panel may report a different relay count than its pairing entry
 # advertised (firmware changed); the report is rejected rather than

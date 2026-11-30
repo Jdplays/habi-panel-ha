@@ -16,14 +16,13 @@ application surface of the session:
                  envelope, or ``layout: null`` after a reset.
     ``relay_state`` panel -> HA authoritative relay state.
     ``state``       HA -> panel relay deltas.
-    ``command``     panel -> HA request (today: the test-command card).
 
     (``media`` arrives later — see ``docs/ha-integration.md`` ->
     "The session (HA side)").
 
 Scope: auth/identity check, status tracking, connect/disconnect
-tracking, relay live state, the test command, and layout delivery
-(bootstrap on connect, save-and-push from HA).
+tracking, relay live state, and layout delivery (bootstrap on connect,
+save-and-push from HA).
 """
 
 import asyncio
@@ -99,11 +98,6 @@ RELAY_STATE_SCHEMA: Any = {
     ),
 }
 
-COMMAND_SCHEMA: Any = {
-    vol.Required("type"): const.TYPE_COMMAND,
-    vol.Required("command"): cv.string,
-}
-
 UNPAIR_SCHEMA: Any = {vol.Required("type"): const.TYPE_UNPAIR}
 
 
@@ -147,19 +141,6 @@ async def ws_relay_state(
 
 
 @websocket_api.ws_require_user(only_system_user=True)
-@websocket_api.websocket_command(COMMAND_SCHEMA)
-@websocket_api.async_response
-async def ws_command(
-    hass: HomeAssistant,
-    connection: websocket_api.ActiveConnection,
-    msg: dict[str, Any],
-) -> None:
-    """Panel-originated command (today: the test-command card)."""
-    manager: SessionManager = hass.data[const.DOMAIN]
-    await manager.handle_command(hass, connection, msg)
-
-
-@websocket_api.ws_require_user(only_system_user=True)
 @websocket_api.websocket_command(UNPAIR_SCHEMA)
 @websocket_api.async_response
 async def ws_unpair(
@@ -187,7 +168,6 @@ async def async_register_session_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_hello)
     websocket_api.async_register_command(hass, ws_status)
     websocket_api.async_register_command(hass, ws_relay_state)
-    websocket_api.async_register_command(hass, ws_command)
     websocket_api.async_register_command(hass, ws_unpair)
 
 
@@ -600,84 +580,6 @@ class SessionManager:
         self._relay_states[session.entry.entry_id] = list(states)
         connection.send_result(msg["id"])
         async_dispatcher_send(self.hass, relay_signal(session.entry.entry_id))
-
-    async def handle_command(
-        self,
-        hass: HomeAssistant,
-        connection: websocket_api.ActiveConnection,
-        msg: dict[str, Any],
-    ) -> None:
-        """Dispatch a panel-originated command and answer on the same id."""
-        session = self.session_for_connection(connection)
-        if session is None:
-            connection.send_error(
-                msg["id"],
-                const.ERR_PROTOCOL_ORDER,
-                "The panel must send hello before command",
-            )
-            return
-
-        if msg["command"] != "test":
-            connection.send_error(
-                msg["id"],
-                const.ERR_UNKNOWN_SUBCOMMAND,
-                f"Unknown command: {msg['command']}",
-            )
-            return
-
-        await self._handle_test_command(hass, connection, msg, session)
-
-    async def _handle_test_command(
-        self,
-        hass: HomeAssistant,
-        connection: websocket_api.ActiveConnection,
-        msg: dict[str, Any],
-        session: PanelSession,
-    ) -> None:
-        """Toggle the entity configured in the integration options."""
-        entity_id = session.entry.options.get(const.CONF_TEST_ENTITY)
-        if not entity_id:
-            connection.send_error(
-                msg["id"],
-                const.ERR_TEST_NOT_CONFIGURED,
-                "No test entity is configured in the Habi Panel options",
-            )
-            return
-
-        state = hass.states.get(entity_id)
-        if state is None:
-            connection.send_error(
-                msg["id"],
-                const.ERR_TEST_TARGET_MISSING,
-                f"Test entity {entity_id} does not exist",
-            )
-            return
-
-        try:
-            await hass.services.async_call(
-                "homeassistant",
-                "toggle",
-                {"entity_id": entity_id},
-                blocking=True,
-                # Do not use connection.context(msg): that carries the
-                # panel's system user, whose empty entity policy makes the
-                # target service raise Unauthorized. The panel is already
-                # authenticated and the target was chosen by an admin in
-                # the integration options, so this is an integration call.
-            )
-        except HomeAssistantError as err:
-            connection.send_error(
-                msg["id"],
-                const.ERR_COMMAND_FAILED,
-                f"Could not toggle {entity_id}: {err}",
-            )
-            return
-
-        after = hass.states.get(entity_id)
-        result: dict[str, Any] = {"command": "test", "entity_id": entity_id}
-        if after is not None:
-            result["state"] = after.state
-        connection.send_result(msg["id"], result)
 
     def _on_connection_closed(
         self,

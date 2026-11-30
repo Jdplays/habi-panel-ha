@@ -21,8 +21,8 @@ It also implements the relay half of live state: the panel advertises
 its relays during pairing, Home Assistant creates one switch entity per
 relay, the panel reports its authoritative relay state, and switch
 operations in Home Assistant are sent to the panel. The panel keeps
-working if Home Assistant is offline. Integration options choose an
-unrelated entity for the panel's **Test command** card.
+working if Home Assistant is offline, and returns to its local relay
+page when a session is absent.
 
 Layout documents are now stored per panel, validated against the
 firmware's pinned component registry, and delivered on connect. Admin
@@ -32,9 +32,7 @@ WYSIWYG editor itself is still to come. Entity state for the richer
 panel UI remains a later phase.
 
 Relay names, icons, areas and visibility use Home Assistant's standard
-entity settings (**Settings → Devices & services → Entities**). The
-test-command target is chosen from the integration's **Configure**
-(options) page.
+entity settings (**Settings → Devices & services → Entities**).
 
 ## Install
 

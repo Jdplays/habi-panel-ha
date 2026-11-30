@@ -1,18 +1,14 @@
-"""Live relay state and panel commands (phase 2).
+"""Live relay state (phase 2).
 
 The panel owns the relays: it reports their state on connect and after a
 local tap, and Home Assistant sends state deltas when its switch
-entities are operated. The test-command card exercises the command path
-on an unrelated entity.
+entities are operated.
 """
 
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    async_setup_component,
-)
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.habi_panel import const
 
@@ -152,79 +148,6 @@ async def test_offline_switch_service_call_fails(
     assert hass.states.get(entity_id).state is STATE_UNAVAILABLE
 
 
-async def test_test_command_toggles_the_configured_entity(
-    hass: HomeAssistant,
-    paired_panel: MockConfigEntry,
-    panel_identity,
-    connect_panel,
-) -> None:
-    assert await async_setup_component(
-        hass,
-        "input_boolean",
-        {"input_boolean": {"lamp": {"name": "Lamp"}}},
-    )
-    calls = []
-
-    async def _toggle(call) -> None:
-        calls.append(call)
-
-    # The test harness does not install homeassistant.toggle; record the
-    # call rather than relying on the core service being set up.
-    hass.services.async_register("homeassistant", "toggle", _toggle)
-    hass.config_entries.async_update_entry(
-        paired_panel,
-        options={const.CONF_TEST_ENTITY: "input_boolean.lamp"},
-    )
-    conn = await _connect_and_hello(hass, connect_panel, panel_identity)
-
-    response = await conn.send(const.TYPE_COMMAND, command="test")
-
-    assert response is not None
-    assert response["type"] == "result"
-    assert response["success"] is True, response
-    assert [call.data["entity_id"] for call in calls] == ["input_boolean.lamp"]
-    # The test command runs as the integration, not as the panel's
-    # system user (which has no entity permissions).
-    assert calls[0].context.user_id is None
-    await conn.close()
-
-
-async def test_test_command_without_a_configured_entity(
-    hass: HomeAssistant,
-    paired_panel: MockConfigEntry,
-    panel_identity,
-    connect_panel,
-) -> None:
-    conn = await _connect_and_hello(hass, connect_panel, panel_identity)
-
-    response = await conn.send(const.TYPE_COMMAND, command="test")
-
-    assert response is not None
-    assert response["success"] is False
-    assert response["error"]["code"] == const.ERR_TEST_NOT_CONFIGURED
-    await conn.close()
-
-
-async def test_test_command_with_a_missing_entity(
-    hass: HomeAssistant,
-    paired_panel: MockConfigEntry,
-    panel_identity,
-    connect_panel,
-) -> None:
-    hass.config_entries.async_update_entry(
-        paired_panel,
-        options={const.CONF_TEST_ENTITY: "input_boolean.gone"},
-    )
-    conn = await _connect_and_hello(hass, connect_panel, panel_identity)
-
-    response = await conn.send(const.TYPE_COMMAND, command="test")
-
-    assert response is not None
-    assert response["success"] is False
-    assert response["error"]["code"] == const.ERR_TEST_TARGET_MISSING
-    await conn.close()
-
-
 async def test_relay_count_mismatch_is_rejected(
     hass: HomeAssistant,
     paired_panel: MockConfigEntry,
@@ -239,18 +162,3 @@ async def test_relay_count_mismatch_is_rejected(
     assert response["success"] is False
     assert response["error"]["code"] == const.ERR_RELAY_COUNT_MISMATCH
     await conn.close()
-
-
-async def test_options_flow_sets_the_test_entity(
-    hass: HomeAssistant, paired_panel: MockConfigEntry
-) -> None:
-    result = await hass.config_entries.options.async_init(paired_panel.entry_id)
-    assert result["step_id"] == "init"
-
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {const.CONF_TEST_ENTITY: "input_boolean.lamp"}
-    )
-    await hass.async_block_till_done()
-
-    assert result["type"] == "create_entry"
-    assert paired_panel.options[const.CONF_TEST_ENTITY] == "input_boolean.lamp"
