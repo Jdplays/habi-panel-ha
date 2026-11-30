@@ -1,11 +1,13 @@
 # Home Assistant side (design)
 
-Status: phases 1 and the relay half of phase 2 implemented (pairing,
-session skeleton, live relay state and commands — see "Phases (HA
-side)" below); the rest of this document is the plan. It covers
-everything that runs on the Home Assistant side: the custom
-integration and the WYSIWYG layout editor it ships. The firmware on the
-panel lives in the sibling repo **habi-panel**
+Status: phases 1, the relay half of phase 2, and the phase-3 layout
+backend implemented (pairing, session skeleton, live relay state and
+commands, registry pinning, document validation and storage, bootstrap
+on connect, save/reset services and admin WebSocket commands). The
+editor (phase 4) and the remaining HA-owned state channels are the
+plan. It covers everything that runs on the Home Assistant side: the
+custom integration and the WYSIWYG layout editor it ships. The firmware
+on the panel lives in the sibling repo **habi-panel**
 (`docs/panel-firmware.md`).
 
 The two sides share two contracts: the WebSocket session protocol and
@@ -48,6 +50,9 @@ habi-ha/
     ├── switch.py          # panel-advertised relay switches (live state)
     ├── layout.py          # document codec: validation, checksum, revision,
     │                      #   registry checks
+    ├── layout_api.py      # admin WS commands for the editor page
+    ├── registry.py        # loader for the vendored component registry
+    ├── services.py        # admin save/get/reset layout services
     ├── registry/          # vendored registry.json + schema + globals.xml,
     │                      #   pinned by VERSION; never hand-edited
     ├── state.py           # mapped HA entities → data channels → deltas
@@ -93,12 +98,14 @@ Sequence:
    reject. The panel also declares its `registry_version` there, so HA
    validates layout documents against the component set actually
    compiled into that panel.
-2. **Bootstrap (HA → panel; phase 3).** The first application message
-   the panel receives: the current layout document in a checksum
-   envelope (see "The layout document"), addressed to the device and
-   pre-checked against that panel's `registry_version`. Reconnect =
-   re-bootstrap, so a panel that was offline while the layout was edited
-   converges when it returns. Panel-owned state (the relays) is not
+2. **Bootstrap (HA → panel; HA side implemented).** The first
+   application message the panel receives after the hello result: the
+   current layout document in a checksum envelope (see "The layout
+   document"), addressed to the device and pre-checked against that
+   panel's `registry_version`. It is sent only when HA has a stored
+   document; a freshly paired panel keeps its compiled-in UI. Reconnect
+   = re-bootstrap, so a panel that was offline while the layout was
+   edited converges when it returns. Panel-owned state (the relays) is not
    pushed as a snapshot: the panel reports its own state after `hello`,
    because the panel is the source of truth and must keep working when
    Home Assistant is down.
@@ -385,6 +392,30 @@ document (exported once, then addressed per panel). After that, this
 document is the source of truth for composition; re-exporting from the
 XML is how you reset to the default layout.
 
+### Editing surfaces (phase 3)
+
+Layouts are stored per config entry in HA's `.storage` and can be
+changed two ways, both admin-only:
+
+- Services: `habi_panel.save_layout`, `habi_panel.get_layout`,
+  `habi_panel.reset_layout`, each taking `entry_id` (and `layout` for
+  save). Save returns the stored document and whether it reached a live
+  panel.
+- Admin WebSocket commands: `habi_panel/layout/save`,
+  `habi_panel/layout/get`, `habi_panel/layout/reset`. A future editor
+  page calls these directly.
+
+The revision is assigned by HA (`previous + 1`, starting at 1); callers
+never supply it. Validation failure is a `ServiceValidationError`
+(services) or `invalid_format` (WS), and nothing is stored. A save to
+an offline panel is stored and sent on its next `hello`. If a live
+panel reports a different `registry_version`, the document is stored but
+not pushed (`pushed: false`) and a warning names the mismatch.
+
+`reset_layout` deletes the stored document and sends
+`{"type":"habi_panel/bootstrap","layout":null}` to a live panel, which
+clears its persisted layout and returns to the compiled-in default.
+
 ## The component registry
 
 A layout document may only name components the panel was compiled with, so
@@ -574,7 +605,11 @@ UX:
    come.
 3. **Layout:** registry export (firmware repo) and its vendored snapshot
    here, document format, validation, initial export from
-   `screens/*.xml`, save-and-push; the bootstrap carries it.
+   `screens/*.xml`, save-and-push; the bootstrap carries it. — *HA
+   backend done:* pinned registry, codec/validation, per-panel storage,
+   bootstrap on connect, revision assignment, save/reset services and
+   admin WS commands. The initial export from `screens/*.xml` and the
+   firmware validator/apply path are still to come.
 4. **Editor:** canvas MVP (move/resize/publish) → bindings → polish
    (duplicates, presets, reset-to-default).
 

@@ -7,24 +7,26 @@ issued from its system refresh token); HA resolves the user behind
 that token. Our custom commands below are the *only*
 application surface of the session:
 
-    ``hello``    first application message; declares the device id.
+    ``hello``    first application message; declares the device id and
+                 the panel's registry version.
     ``status``   applied layout revision, session health, last
                  validation error (panel -> HA).
 
+    ``bootstrap`` HA -> panel: the stored layout document in a checksum
+                 envelope, or ``layout: null`` after a reset.
     ``relay_state`` panel -> HA authoritative relay state.
     ``state``       HA -> panel relay deltas.
     ``command``     panel -> HA request (today: the test-command card).
 
-    (``bootstrap`` and ``media`` arrive in phase 3 and later — see
-    ``docs/ha-integration.md`` -> "The session (HA side)").
+    (``media`` arrives later — see ``docs/ha-integration.md`` ->
+    "The session (HA side)").
 
 Scope: auth/identity check, status tracking, connect/disconnect
-tracking, relay live state, and the test command. There is no layout
-document yet — a freshly paired panel stays on its compiled-in UI until
-the layout phase lands (the firmware behaves the same), but the relay
-cards are already driven by Home Assistant.
+tracking, relay live state, the test command, and layout delivery
+(bootstrap on connect, save-and-push from HA).
 """
 
+import asyncio
 import datetime as dt
 import functools
 import logging
@@ -41,7 +43,8 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
 
-from . import const, pairing
+from . import const, layout, pairing
+from .registry import Registry, load_registry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,6 +79,7 @@ HELLO_SCHEMA: Any = {
     vol.Required("type"): const.TYPE_HELLO,
     vol.Required("device"): cv.string,  # the panel's UUID
     vol.Optional("fw_version"): cv.string,
+    vol.Optional("registry_version"): cv.string,
     vol.Optional("caps"): [cv.string],  # e.g. "media" (later phases)
     vol.Optional("capabilities"): CAPABILITIES_SCHEMA,
 }
@@ -83,6 +87,7 @@ HELLO_SCHEMA: Any = {
 STATUS_SCHEMA: Any = {
     vol.Required("type"): const.TYPE_STATUS,
     vol.Optional("applied_revision"): vol.Any(None, cv.positive_int),
+    vol.Optional("registry_version"): cv.string,
     vol.Optional("health"): cv.string,  # "ok" | "degraded" | "safe_mode"
     vol.Optional("last_validation_error"): cv.string,
 }
@@ -196,6 +201,7 @@ class PanelStatus:
     """What the panel last reported about itself."""
 
     applied_revision: int | None = None
+    registry_version: str | None = None
     health: str | None = None
     last_validation_error: str | None = None
 
@@ -215,6 +221,7 @@ class PanelSession:
     status: PanelStatus = field(default_factory=PanelStatus)
     connected_at: dt.datetime | None = None
     capabilities: dict[str, Any] = field(default_factory=dict)
+    registry_version: str | None = None
 
 
 class SessionManager:
@@ -237,6 +244,9 @@ class SessionManager:
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
+        self.registry: Registry = load_registry()
+        self.layout_store = layout.LayoutStore(hass)
+        self._layout_locks: dict[str, asyncio.Lock] = {}
         self._sessions: dict[str, PanelSession] = {}
         # Relay state is owned by the panel and survives a dropped session:
         # the entity keeps its last known value (shown unavailable while
@@ -297,6 +307,120 @@ class SessionManager:
             {"type": const.TYPE_STATE, "relays": list(states)}
         )
         async_dispatcher_send(self.hass, relay_signal(entry.entry_id))
+
+    # -- layout document -------------------------------------------------
+
+    def _registry_matches(self, session: PanelSession) -> bool:
+        """Whether the vendored registry describes this panel's build.
+
+        A panel that predates the registry contract (no version in
+        ``hello``) is assumed to match: it ignores bootstrap messages
+        anyway, and the next firmware adds the field.
+        """
+        return (
+            session.registry_version is None
+            or session.registry_version == self.registry.version
+        )
+
+    def _layout_lock(self, entry_id: str) -> asyncio.Lock:
+        """Serialize read-modify-write of one panel's layout document."""
+        return self._layout_locks.setdefault(entry_id, asyncio.Lock())
+
+    async def async_get_layout(self, entry: ConfigEntry) -> dict[str, Any] | None:
+        """The stored layout document, or ``None`` when HA has none."""
+        return await self.layout_store.async_load(entry.entry_id)
+
+    async def async_save_layout(
+        self, entry: ConfigEntry, document: dict[str, Any]
+    ) -> tuple[dict[str, Any], bool]:
+        """Validate, store, and push a document.
+
+        The revision is assigned here (never by the caller) so the
+        stored sequence is monotonic per panel. Returns the saved
+        document and whether it reached a live panel.
+        """
+        if not isinstance(document, dict):
+            raise layout.LayoutError("document: expected an object")
+
+        async with self._layout_lock(entry.entry_id):
+            previous = await self.layout_store.async_load(entry.entry_id)
+            revision = 1
+            if previous is not None:
+                previous_revision = previous.get("revision")
+                if isinstance(previous_revision, int) and not isinstance(
+                    previous_revision, bool
+                ):
+                    revision = previous_revision + 1
+
+            device_id = entry.data[const.CONF_DEVICE_ID]
+            candidate = dict(document)
+            candidate["schema_version"] = const.LAYOUT_SCHEMA_VERSION
+            candidate["revision"] = revision
+            candidate["device"] = device_id
+
+            layout.validate_document(candidate, self.registry, device_id)
+            await self.layout_store.async_save(entry.entry_id, candidate)
+            pushed = await self._async_push_layout(entry, candidate)
+            return candidate, pushed
+
+    async def async_reset_layout(self, entry: ConfigEntry) -> bool:
+        """Forget the stored document and tell a live panel to revert.
+
+        The reset bootstrap carries no layout, so the panel clears its
+        persisted document and loads its compiled-in default screen.
+        """
+        async with self._layout_lock(entry.entry_id):
+            await self.layout_store.async_remove(entry.entry_id)
+        session = self.session_for_entry(entry.entry_id)
+        if session is None:
+            return False
+        session.connection.send_message(layout.encode_reset())
+        return True
+
+    async def async_forget_layout(self, entry: ConfigEntry) -> None:
+        """Drop the stored document when the pairing is deleted."""
+        async with self._layout_lock(entry.entry_id):
+            await self.layout_store.async_remove(entry.entry_id)
+
+    async def _async_send_bootstrap(
+        self, entry: ConfigEntry, session: PanelSession
+    ) -> bool:
+        """Send the stored document after ``hello``, if it is still valid."""
+        document = await self.layout_store.async_load(entry.entry_id)
+        if document is None:
+            return False
+
+        device_id = entry.data[const.CONF_DEVICE_ID]
+        try:
+            layout.validate_document(document, self.registry, device_id)
+        except layout.LayoutError as err:
+            _LOGGER.error(
+                "Stored layout for %s is invalid and was not sent: %s",
+                entry.entry_id,
+                err,
+            )
+            return False
+
+        return await self._async_push_layout(entry, document)
+
+    async def _async_push_layout(
+        self, entry: ConfigEntry, document: dict[str, Any]
+    ) -> bool:
+        """Push a document to a live panel whose registry matches ours."""
+        session = self.session_for_entry(entry.entry_id)
+        if session is None:
+            return False
+        if not self._registry_matches(session):
+            _LOGGER.warning(
+                "Panel %s reports registry %s but this integration has %s; "
+                "layout not pushed (update the panel firmware)",
+                entry.entry_id,
+                session.registry_version,
+                self.registry.version,
+            )
+            return False
+        session.connection.send_message(layout.encode_bootstrap(document))
+        return True
 
     # -- lookups used by tests and later phases -------------------------
 
@@ -382,6 +506,9 @@ class SessionManager:
             if "capabilities" in msg:
                 session.capabilities = msg["capabilities"] or {}
 
+        if msg.get("registry_version") is not None:
+            session.registry_version = msg["registry_version"]
+
         self._ensure_relay_states(entry)
         advertised = session.capabilities.get(const.CAP_RELAYS)
         if advertised is not None and advertised != self.relay_count(entry):
@@ -394,8 +521,10 @@ class SessionManager:
             )
         connection.send_result(msg["id"], {"ha_version": HA_VERSION})
         # Entities become available now; the panel follows up with its
-        # authoritative relay_state report.
+        # authoritative relay_state report. The layout (if HA has one)
+        # follows in the same post-hello window.
         async_dispatcher_send(self.hass, relay_signal(entry.entry_id))
+        await self._async_send_bootstrap(entry, session)
 
     async def handle_status(
         self,
@@ -415,11 +544,14 @@ class SessionManager:
 
         for field_name in (
             "applied_revision",
+            "registry_version",
             "health",
             "last_validation_error",
         ):
             if field_name in msg:
                 setattr(session.status, field_name, msg[field_name])
+        if msg.get("registry_version") is not None:
+            session.registry_version = msg["registry_version"]
         connection.send_result(msg["id"])
 
     async def handle_relay_state(
@@ -546,3 +678,4 @@ class SessionManager:
         """Forget a live session while unloading its config entry."""
         self._sessions.pop(entry.entry_id, None)
         self._relay_states.pop(entry.entry_id, None)
+        self._layout_locks.pop(entry.entry_id, None)

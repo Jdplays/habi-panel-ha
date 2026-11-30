@@ -49,6 +49,34 @@ MAX_RELAYS: Final = 16
 CONF_TEST_ENTITY: Final = "test_entity"
 
 # ---------------------------------------------------------------------------
+# Layout document contract (phase 3).
+#
+# The canonical format is in docs/ha-integration.md. These caps are
+# enforced by the integration on save and by the panel on apply; both
+# sides must agree, so change them only in lockstep with the firmware.
+# ---------------------------------------------------------------------------
+
+LAYOUT_SCHEMA_VERSION: Final = 1
+MAX_LAYOUT_SCREENS: Final = 8
+MAX_LAYOUT_INSTANCES: Final = 24
+MAX_LAYOUT_BYTES: Final = 16 * 1024
+PANEL_WIDTH: Final = 720
+PANEL_HEIGHT: Final = 720
+LAYOUT_STORAGE_VERSION: Final = 1
+
+# Services and the admin WebSocket surface that edit layouts. The panel
+# session commands above stay system-user-only; these are for Home
+# Assistant users (the future editor page).
+SERVICE_SAVE_LAYOUT: Final = "save_layout"
+SERVICE_GET_LAYOUT: Final = "get_layout"
+SERVICE_RESET_LAYOUT: Final = "reset_layout"
+
+# Admin WebSocket commands for the editor page (not the panel session).
+WS_TYPE_LAYOUT_GET: Final = "habi_panel/layout/get"
+WS_TYPE_LAYOUT_SAVE: Final = "habi_panel/layout/save"
+WS_TYPE_LAYOUT_RESET: Final = "habi_panel/layout/reset"
+
+# ---------------------------------------------------------------------------
 # Session protocol message types.
 #
 # The session runs on HA's WebSocket API (`/api/websocket`). The panel
@@ -95,6 +123,10 @@ ERR_COMMAND_FAILED: Final = "command_failed"
 # advertised (firmware changed); the report is rejected rather than
 # silently reshaping entities.
 ERR_RELAY_COUNT_MISMATCH: Final = "relay_count_mismatch"
+
+# The panel's compiled component set differs from the vendored registry;
+# a layout authored here cannot be validated for it, so nothing is pushed.
+ERR_REGISTRY_MISMATCH: Final = "registry_mismatch"
 
 # ---------------------------------------------------------------------------
 # Pairing.

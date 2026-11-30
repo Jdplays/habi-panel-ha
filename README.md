@@ -22,9 +22,14 @@ its relays during pairing, Home Assistant creates one switch entity per
 relay, the panel reports its authoritative relay state, and switch
 operations in Home Assistant are sent to the panel. The panel keeps
 working if Home Assistant is offline. Integration options choose an
-unrelated entity for the panel's **Test command** card. Entity state
-for the richer panel UI, layout delivery, and the editor are planned
-follow-on phases.
+unrelated entity for the panel's **Test command** card.
+
+Layout documents are now stored per panel, validated against the
+firmware's pinned component registry, and delivered on connect. Admin
+services (`habi_panel.save_layout`, `get_layout`, `reset_layout`) and
+matching admin WebSocket commands let a page save and push a layout; the
+WYSIWYG editor itself is still to come. Entity state for the richer
+panel UI remains a later phase.
 
 Relay names, icons, areas and visibility use Home Assistant's standard
 entity settings (**Settings → Devices & services → Entities**). The

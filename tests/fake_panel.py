@@ -145,10 +145,11 @@ class PanelConnection:
         if not self._ws.closed:
             await self._ws.close()
 
-    async def next_message(self, timeout: float = 2.0) -> dict[str, Any] | None:
-        """The next raw message, or ``None`` if the connection closed first.
+    async def next_raw_message(self, timeout: float = 2.0) -> str | None:
+        """The next raw text frame, or ``None`` if the connection closed.
 
         Fails the test if no message (and no close) arrives in time.
+        Checksum tests need the exact bytes HA put on the wire.
         """
         try:
             msg = await asyncio.wait_for(self._ws.receive(), timeout)
@@ -158,7 +159,19 @@ class PanelConnection:
             return None
         if msg.type is not WSMsgType.TEXT:
             raise AssertionError(f"unexpected non-text WS message: {msg}")
-        return json.loads(msg.data)
+        return msg.data
+
+    async def next_message(self, timeout: float = 2.0) -> dict[str, Any] | None:
+        """The next message, or ``None`` if the connection closed first."""
+        raw = await self.next_raw_message(timeout)
+        return None if raw is None else json.loads(raw)
+
+    async def next_message_or_none(self, timeout: float = 0.2) -> dict[str, Any] | None:
+        """The next message, ``None`` on close, or ``None`` on timeout."""
+        try:
+            return await self.next_message(timeout)
+        except AssertionError:
+            return None
 
     async def send(self, msg_type: str, **params: Any) -> dict[str, Any] | None:
         """Send a command; its response, or ``None`` if closed first."""

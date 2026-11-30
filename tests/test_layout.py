@@ -1,0 +1,282 @@
+"""Layout document validation, encoding, and per-panel storage."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+import pytest
+from homeassistant.core import HomeAssistant
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.habi_panel import const, layout
+from custom_components.habi_panel.registry import (
+    BindingSlot,
+    Component,
+    Registry,
+    Subject,
+    load_registry,
+)
+
+DEVICE_ID = "2f1c5a7e-6b0d-4c3a-9f11-8a2d4e6b7c90"
+
+
+def _registry() -> Registry:
+    """A small registry with chrome, a card with slots, and a modal."""
+    header = Component(
+        name="context_header",
+        factory="context_header_create",
+        placeable=True,
+        pinned=True,
+        icon="mdi:page-layout-header",
+        bindings=(),
+        default_size=(720, 184),
+        min_size=(720, 184),
+        max_size=(720, 184),
+    )
+    dock = Component(
+        name="navigation_dock",
+        factory="navigation_dock_create",
+        placeable=True,
+        pinned=True,
+        icon="mdi:dock-bottom",
+        bindings=(),
+        default_size=(720, 92),
+        min_size=(720, 92),
+        max_size=(720, 92),
+    )
+    card = Component(
+        name="main_light_card",
+        factory="main_light_card_create",
+        placeable=True,
+        pinned=False,
+        icon="mdi:lightbulb",
+        bindings=(
+            BindingSlot("on", "int"),
+            BindingSlot("brightness", "int"),
+            BindingSlot("label", "string"),
+        ),
+        default_size=(672, 148),
+        min_size=(320, 120),
+        max_size=(672, 244),
+    )
+    modal = Component(
+        name="light_controls",
+        factory="light_controls_create",
+        placeable=False,
+        pinned=False,
+        icon="mdi:lightbulb",
+        bindings=(),
+    )
+    return Registry(
+        schema_version=1,
+        version="0.1.0",
+        components={
+            component.name: component for component in (header, dock, card, modal)
+        },
+        subjects={
+            "lights_on": Subject("lights_on", "int"),
+            "brightness": Subject("brightness", "int"),
+            "room_name": Subject("room_name", "string"),
+        },
+    )
+
+
+def _card(**overrides: object) -> dict[str, object]:
+    instance: dict[str, object] = {
+        "component": "main_light_card",
+        "x": 24,
+        "y": 196,
+        "w": 672,
+        "h": 148,
+        "bindings": {"on": "lights_on", "brightness": "brightness"},
+    }
+    instance.update(overrides)
+    return instance
+
+
+def _document(*, device: str = DEVICE_ID, **overrides: object) -> dict[str, object]:
+    document: dict[str, object] = {
+        "schema_version": 1,
+        "revision": 1,
+        "device": device,
+        "screens": [
+            {
+                "id": "home",
+                "instances": [
+                    {"component": "context_header", "pinned": True},
+                    _card(),
+                    {"component": "navigation_dock", "pinned": True},
+                ],
+            }
+        ],
+    }
+    document.update(overrides)
+    return document
+
+
+def test_vendored_registry_loads() -> None:
+    registry = load_registry()
+    assert registry.version == "0.1.0"
+    assert registry.component("context_header") is not None
+    assert registry.subject("brightness") is not None
+    assert registry.component("context_header").pinned is True
+
+
+def test_valid_document() -> None:
+    layout.validate_document(_document(), _registry(), DEVICE_ID)
+
+
+def test_rejects_unknown_component() -> None:
+    document = _document()
+    document["screens"][0]["instances"][1] = _card(component="missing_card")
+    with pytest.raises(layout.LayoutError, match="unknown component"):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_rejects_non_placeable_component() -> None:
+    document = _document()
+    document["screens"][0]["instances"][1] = _card(component="light_controls")
+    with pytest.raises(layout.LayoutError, match="not placeable"):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_rejects_wrong_device() -> None:
+    with pytest.raises(layout.LayoutError, match="does not match this panel"):
+        layout.validate_document(_document(device="other"), _registry(), DEVICE_ID)
+
+
+@pytest.mark.parametrize(("field", "value"), [("schema_version", 99), ("revision", 0)])
+def test_rejects_bad_header(field: str, value: int) -> None:
+    document = _document()
+    document[field] = value
+    with pytest.raises(layout.LayoutError):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_rejects_unknown_keys() -> None:
+    document = _document()
+    document["extra"] = True
+    with pytest.raises(layout.LayoutError, match="unknown keys"):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_rejects_too_many_screens() -> None:
+    screens = [
+        {"id": f"screen{i}", "instances": []}
+        for i in range(const.MAX_LAYOUT_SCREENS + 1)
+    ]
+    with pytest.raises(layout.LayoutError, match="more than 8 screens"):
+        layout.validate_document(_document(screens=screens), _registry(), DEVICE_ID)
+
+
+def test_rejects_too_many_instances() -> None:
+    instances = [{"component": "context_header", "pinned": True}] * (
+        const.MAX_LAYOUT_INSTANCES + 1
+    )
+    document = _document(screens=[{"id": "home", "instances": instances}])
+    with pytest.raises(layout.LayoutError, match="more than 24 instances"):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_rejects_duplicate_screen_ids() -> None:
+    screen = _document()["screens"][0]
+    with pytest.raises(layout.LayoutError, match="duplicate screen id"):
+        layout.validate_document(
+            _document(screens=[screen, screen]), _registry(), DEVICE_ID
+        )
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"x": 700}, "does not fit on the screen"),
+        ({"y": -1}, "outside"),
+        ({"w": 100}, "outside"),
+        ({"h": 300}, "outside"),
+    ],
+)
+def test_rejects_out_of_bounds(changes: dict[str, object], message: str) -> None:
+    document = _document()
+    document["screens"][0]["instances"][1] = _card(**changes)
+    with pytest.raises(layout.LayoutError, match=message):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_rejects_unknown_binding_slot() -> None:
+    document = _document()
+    document["screens"][0]["instances"][1] = _card(bindings={"nope": "lights_on"})
+    with pytest.raises(layout.LayoutError, match="slot is not declared"):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_rejects_binding_type_mismatch() -> None:
+    document = _document()
+    document["screens"][0]["instances"][1] = _card(bindings={"on": "room_name"})
+    with pytest.raises(layout.LayoutError, match="does not match slot type"):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_rejects_unknown_binding_subject() -> None:
+    document = _document()
+    document["screens"][0]["instances"][1] = _card(bindings={"on": "missing_subject"})
+    with pytest.raises(layout.LayoutError, match="unknown subject"):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_rejects_pinned_flag_mismatch() -> None:
+    document = _document()
+    document["screens"][0]["instances"][0] = {
+        "component": "context_header",
+        "pinned": False,
+    }
+    with pytest.raises(layout.LayoutError, match="is pinned in the registry"):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_rejects_oversized_document() -> None:
+    instances = [_card()] * const.MAX_LAYOUT_INSTANCES
+    screens = [
+        {"id": f"screen{i}", "instances": instances}
+        for i in range(const.MAX_LAYOUT_SCREENS)
+    ]
+    with pytest.raises(layout.LayoutError, match="larger than"):
+        layout.validate_document(_document(screens=screens), _registry(), DEVICE_ID)
+
+
+def test_bootstrap_checksum_covers_the_layout_bytes() -> None:
+    document = _document()
+    text = layout.encode_bootstrap(document)
+    envelope = json.loads(text)
+
+    assert envelope["type"] == const.TYPE_BOOTSTRAP
+    assert (
+        envelope["checksum"]
+        == hashlib.sha256(layout.encode_document(document)).hexdigest()
+    )
+
+    marker = '"layout":'
+    layout_text = text[text.index(marker) + len(marker) : -1]
+    assert layout_text == layout.encode_document(document).decode("utf-8")
+
+
+def test_reset_envelope_has_no_layout() -> None:
+    assert json.loads(layout.encode_reset()) == {
+        "type": const.TYPE_BOOTSTRAP,
+        "layout": None,
+    }
+
+
+async def test_layout_store_roundtrip(
+    hass: HomeAssistant, paired_panel: MockConfigEntry
+) -> None:
+    store = layout.LayoutStore(hass)
+    entry_id = paired_panel.entry_id
+    assert await store.async_load(entry_id) is None
+
+    document = _document(device=paired_panel.data[const.CONF_DEVICE_ID])
+    await store.async_save(entry_id, document)
+    assert await store.async_load(entry_id) == document
+
+    await store.async_remove(entry_id)
+    assert await store.async_load(entry_id) is None

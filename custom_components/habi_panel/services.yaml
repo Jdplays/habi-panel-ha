@@ -1,0 +1,43 @@
+save_layout:
+  name: Save panel layout
+  description: >-
+    Validate, store, and push a layout document to a panel. The revision
+    is assigned by Home Assistant.
+  fields:
+    entry_id:
+      name: Panel
+      description: The paired panel whose layout to replace.
+      required: true
+      selector:
+        config_entry:
+          integration: habi_panel
+    layout:
+      name: Layout document
+      description: The document to validate and store.
+      required: true
+      selector:
+        object:
+get_layout:
+  name: Get panel layout
+  description: Return the stored layout document for a panel.
+  fields:
+    entry_id:
+      name: Panel
+      description: The paired panel to read.
+      required: true
+      selector:
+        config_entry:
+          integration: habi_panel
+reset_layout:
+  name: Reset panel layout
+  description: >-
+    Forget the stored document and tell a live panel to return to its
+    compiled-in default screen.
+  fields:
+    entry_id:
+      name: Panel
+      description: The paired panel to reset.
+      required: true
+      selector:
+        config_entry:
+          integration: habi_panel
