@@ -416,6 +416,10 @@ an offline panel is stored and sent on its next `hello`. If a live
 panel reports a different `registry_version`, the document is stored but
 not pushed (`pushed: false`) and a warning names the mismatch.
 
+To seed a panel before the editor exists, pass the firmware repo's
+`ui/habi_ui/dist/default_layout.json` to `habi_panel.save_layout`; HA
+fills `device` and `revision` and pushes it.
+
 `reset_layout` stores an explicit reset marker and sends
 `{"type":"habi_panel/bootstrap","layout":null}` to a live panel, which
 clears its persisted layout and returns to the compiled-in default. A
