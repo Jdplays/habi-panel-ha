@@ -5,6 +5,7 @@ custom integration, the loopback path to the fake panel, and the WS
 ``auth`` handshake behaviour (which the session tests build on).
 """
 
+import pytest
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import async_setup_component
 
@@ -30,12 +31,21 @@ async def test_panel_jwt_passes_the_ws_auth_handshake(
     await conn._ws.close()
 
 
+@pytest.mark.parametrize("expected_lingering_timers", [True])
 async def test_bogus_token_is_rejected(
     hass: HomeAssistant,
     setup_habi: bool,
     connect_panel,
 ) -> None:
-    """A token the auth store does not know gets ``auth_invalid``."""
+    """A token the auth store does not know gets ``auth_invalid``.
+
+    ``expected_lingering_timers``: HA closes the socket right after
+    sending ``auth_invalid``, and aiohttp (3.14.5) reschedules a
+    ``_send_heartbeat`` timer when the peer's close reply arrives on the
+    already-closed ``WebSocketResponse`` — ``_on_data_received`` never
+    checks the closed flag (see ``test_session.py``). The timer is
+    framework-internal; remove the mark once upstream fixes it.
+    """
     conn = await connect_panel(hass.http.app, None)
     await conn._ws.send_json({"type": "auth", "access_token": "bogus"})
     resp = await conn.next_message()
