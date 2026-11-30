@@ -12,8 +12,11 @@ The panel is registered once per Home Assistant instance from
 
 from __future__ import annotations
 
+import inspect
 import logging
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
@@ -26,9 +29,32 @@ _LOGGER = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
 
 
+def panel_options(parameters: Mapping[str, Any]) -> dict[str, Any]:
+    """Only pass panel arguments this Home Assistant version understands.
+
+    ``config_panel_domain`` and ``handle_safe_area`` were added over time;
+    an older core rejects the whole setup with a ``TypeError`` otherwise.
+    """
+    options: dict[str, Any] = {}
+    if "config_panel_domain" in parameters:
+        options["config_panel_domain"] = const.DOMAIN
+    if "handle_safe_area" in parameters:
+        options["handle_safe_area"] = True
+    return options
+
+
+def _panel_exists(hass: HomeAssistant) -> bool:
+    """Whether the editor panel is already registered."""
+    checker = getattr(frontend, "async_panel_exists", None)
+    if checker is not None:
+        return checker(hass, const.EDITOR_PANEL_URL_PATH)
+    panels = hass.data.get(getattr(frontend, "DATA_PANELS", "frontend_panels"), {})
+    return const.EDITOR_PANEL_URL_PATH in panels
+
+
 async def async_setup_editor(hass: HomeAssistant) -> None:
     """Serve the editor bundle and add it to the sidebar."""
-    if frontend.async_panel_exists(hass, const.EDITOR_PANEL_URL_PATH):
+    if _panel_exists(hass):
         return
 
     if not (STATIC_DIR / const.EDITOR_MODULE).is_file():
@@ -49,7 +75,8 @@ async def async_setup_editor(hass: HomeAssistant) -> None:
         ]
     )
 
-    await panel_custom.async_register_panel(
+    parameters = inspect.signature(panel_custom.async_register_panel).parameters
+    result = panel_custom.async_register_panel(
         hass,
         frontend_url_path=const.EDITOR_PANEL_URL_PATH,
         webcomponent_name=const.EDITOR_ELEMENT,
@@ -58,6 +85,7 @@ async def async_setup_editor(hass: HomeAssistant) -> None:
         module_url=f"{const.EDITOR_STATIC_URL}/{const.EDITOR_MODULE}",
         config={"domain": const.DOMAIN},
         require_admin=True,
-        config_panel_domain=const.DOMAIN,
-        handle_safe_area=True,
+        **panel_options(parameters),
     )
+    if inspect.isawaitable(result):
+        await result

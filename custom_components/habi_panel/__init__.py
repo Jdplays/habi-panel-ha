@@ -31,6 +31,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.typing import ConfigType
 
 from . import const, editor, layout_api, pairing, services, session
+from .registry import load_registry
 from .session import SessionManager
 
 __all__ = ["DATA_KEY"]
@@ -41,6 +42,10 @@ PLATFORMS = ["switch"]
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the integration: session manager + WS and service surfaces."""
+    # The registry is a pinned file loaded once for the process. Read it in
+    # the executor so setup never performs blocking I/O on the event loop;
+    # SessionManager's cached call then returns immediately.
+    await hass.async_add_executor_job(load_registry)
     hass.data[DATA_KEY] = SessionManager(hass)
     await session.async_register_session_commands(hass)
     await layout_api.async_register_layout_commands(hass)

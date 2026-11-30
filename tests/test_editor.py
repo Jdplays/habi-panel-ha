@@ -29,6 +29,20 @@ def _document(device_id: str) -> dict[str, Any]:
     }
 
 
+def test_panel_options_skip_unsupported_arguments() -> None:
+    """Older HA cores reject unknown keyword arguments to the panel call."""
+    assert editor.panel_options({}) == {}
+    assert editor.panel_options({"config_panel_domain": object()}) == {
+        "config_panel_domain": const.DOMAIN
+    }
+    assert editor.panel_options(
+        {"config_panel_domain": object(), "handle_safe_area": object()}
+    ) == {
+        "config_panel_domain": const.DOMAIN,
+        "handle_safe_area": True,
+    }
+
+
 async def test_editor_panel_is_registered(
     hass: HomeAssistant, setup_habi: bool
 ) -> None:
