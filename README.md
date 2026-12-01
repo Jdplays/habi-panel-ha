@@ -48,8 +48,8 @@ show current and target values, and cover cards show position and
 movement. Card taps can toggle, turn on/off, navigate, or open an
 in-place heating overlay with a live temperature picker. A heating card
 can show a room sensor while the popup controls a separate climate
-thermostat. Weather, notices, timers, and the richer light layers remain
-later phases.
+thermostat, and a blank card can be published as a preview. Weather,
+notices, timers, and the richer light layers remain later phases.
 
 Relay names, icons, areas and visibility use Home Assistant's standard
 entity settings (**Settings → Devices & services → Entities**).

@@ -289,11 +289,9 @@ def _validate_card_fields(
             )
         if component != "heating_card":
             _fail(f"{path}.popup", "only a heating card can open this popup")
-        if entity is None:
-            _fail(f"{path}.popup", "requires a card entity")
-        control_entity = popup_entity or entity
-        if control_entity is None or control_entity.split(".", 1)[0] != "climate":
-            _fail(f"{path}.popup_entity", "requires a climate entity")
+        # A popup may be left without a control entity: the editor can
+        # still show and publish the overlay as a preview using the
+        # compiled-in demo values.
     elif popup is not None:
         _fail(f"{path}.popup", "only valid for a popup action")
     if action != "popup" and popup_entity is not None:

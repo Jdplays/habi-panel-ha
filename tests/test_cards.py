@@ -354,6 +354,35 @@ async def test_sensor_heating_card_uses_separate_control_climate(
     await conn.close()
 
 
+async def test_blank_heating_popup_is_allowed_as_preview(
+    hass: HomeAssistant,
+    paired_panel: MockConfigEntry,
+    panel_identity,
+    connect_panel,
+) -> None:
+    manager: SessionManager = hass.data[const.DOMAIN]
+    await manager.async_save_layout(
+        paired_panel,
+        _document(
+            paired_panel.data[const.CONF_DEVICE_ID],
+            component="heating_card",
+            entity=None,
+            action="popup",
+            popup="heating",
+            x=24,
+            y=196,
+            w=324,
+            h=244,
+        ),
+    )
+    conn = await connect_panel(hass.http.app, panel_identity.access_token)
+    await _hello(conn, panel_identity.device_id)
+    await conn.next_message()  # bootstrap
+    card = (await conn.next_message())["cards"][0]
+    assert card["values"] == {"on": 0, "value": "Unavailable", "enabled": 0}
+    await conn.close()
+
+
 async def test_card_action_must_match_the_layout(
     hass: HomeAssistant,
     paired_panel: MockConfigEntry,

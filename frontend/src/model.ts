@@ -750,14 +750,7 @@ export function validateDraft(
           ) {
             errors.push(`${component.name} needs a climate control entity.`);
           }
-          const controlDomain = instance.popup_entity
-            ? entityDomain(instance.popup_entity)
-            : domain;
-          if (controlDomain !== "climate") {
-            errors.push(
-              `${component.name} needs a climate entity for the popup.`,
-            );
-          }
+
         } else if (action !== "none") {
           if (!instance.entity) {
             errors.push(`${component.name} needs an entity for ${action}.`);

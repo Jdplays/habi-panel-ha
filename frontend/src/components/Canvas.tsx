@@ -369,6 +369,11 @@ export function Canvas({
                     <div className="hp-instance-sub">{subtitle}</div>
                   ) : null}
                   <div className="hp-binding-chips">
+                    {!entity && PREVIEWS[component.name] ? (
+                      <span className="hp-chip">
+                        <b>state</b> unavailable
+                      </span>
+                    ) : null}
                     {entity ? (
                       <>
                         <span className="hp-chip">

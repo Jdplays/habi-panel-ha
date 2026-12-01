@@ -129,6 +129,8 @@ export function App({ hass }: { hass?: Hass }) {
       device_id: string | null;
       name: string | null;
       original_name: string | null;
+      device_class: string | null;
+      unit: string | null;
       disabled: boolean;
     }> =
       entityRegistry.length > 0
@@ -138,6 +140,9 @@ export function App({ hass }: { hass?: Hass }) {
             device_id: entry.device_id ?? null,
             name: entry.name ?? null,
             original_name: entry.original_name ?? null,
+            device_class:
+              entry.device_class ?? entry.original_device_class ?? null,
+            unit: entry.unit_of_measurement ?? null,
             disabled: Boolean(entry.disabled_by || entry.hidden_by),
           }))
         : Object.keys(hass?.states ?? {}).map((entity_id) => ({
@@ -146,6 +151,8 @@ export function App({ hass }: { hass?: Hass }) {
             device_id: null,
             name: null,
             original_name: null,
+            device_class: null,
+            unit: null,
             disabled: false,
           }));
     return rows
@@ -167,6 +174,16 @@ export function App({ hass }: { hass?: Hass }) {
           state: state?.state ?? "unavailable",
           area_id: areaId,
           area_name: areaId ? (areaNames.get(areaId) ?? null) : null,
+          device_class:
+            row.device_class ??
+            (typeof state?.attributes?.device_class === "string"
+              ? state.attributes.device_class
+              : null),
+          unit:
+            row.unit ??
+            (typeof state?.attributes?.unit_of_measurement === "string"
+              ? state.attributes.unit_of_measurement
+              : null),
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name));

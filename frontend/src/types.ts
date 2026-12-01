@@ -198,6 +198,8 @@ export interface EntityInfo {
   state: string;
   area_id: string | null;
   area_name: string | null;
+  device_class: string | null;
+  unit: string | null;
 }
 
 export interface EntityRegistryEntry {
@@ -208,6 +210,9 @@ export interface EntityRegistryEntry {
   original_name?: string | null;
   disabled_by?: string | null;
   hidden_by?: string | null;
+  device_class?: string | null;
+  original_device_class?: string | null;
+  unit_of_measurement?: string | null;
 }
 
 export interface DeviceRegistryEntry {

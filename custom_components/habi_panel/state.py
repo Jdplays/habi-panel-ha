@@ -141,16 +141,20 @@ def _number(value: Any) -> float | None:
 
 def _heating_values(hass: HomeAssistant, card: cards.CardConfig) -> dict[str, Any]:
     state = hass.states.get(card.entity) if card.entity else None
-    if state is None:
+    control = hass.states.get(card.popup_entity) if card.popup_entity else None
+    if control is None and state is not None and state.entity_id.startswith("climate."):
+        control = state
+    if state is None and control is None:
         return {"on": 0, "value": "Unavailable", "enabled": 0}
 
-    control = hass.states.get(card.popup_entity) if card.popup_entity else None
-    if control is None and state.entity_id.startswith("climate."):
-        control = state
     control_attributes = control.attributes if control is not None else {}
-    unit = _unit(hass, control_attributes or state.attributes)
+    state_attributes = state.attributes if state is not None else {}
+    unit = _unit(hass, control_attributes or state_attributes)
 
-    if state.entity_id.startswith("climate."):
+    if state is None:
+        current = control_attributes.get("current_temperature")
+        value = "Unavailable"
+    elif state.entity_id.startswith("climate."):
         current = state.attributes.get("current_temperature")
         value = (
             _temperature(current, unit)
@@ -220,6 +224,8 @@ def _cover_values(state: Any) -> dict[str, Any]:
 
 def card_values(hass: HomeAssistant, card: cards.CardConfig) -> dict[str, Any]:
     """The values for one card, or a compact unavailable state."""
+    if card.component == "heating_card":
+        return _heating_values(hass, card)
     if card.entity is None:
         return {}
     state = hass.states.get(card.entity)
@@ -227,8 +233,6 @@ def card_values(hass: HomeAssistant, card: cards.CardConfig) -> dict[str, Any]:
         return {"on": 0, "value": "Unavailable"}
     if card.component == "main_light_card":
         return _light_values(state)
-    if card.component == "heating_card":
-        return _heating_values(hass, card)
     if card.component == "blinds_card":
         return _cover_values(state)
     return {"on": 1 if state.state in ACTIVE_STATES else 0, "value": state.state}

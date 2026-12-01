@@ -345,7 +345,8 @@ entity (typically a `sensor`) and the target/power values from the
 popup's climate control entity. Moving the dial or pressing the power
 button sends `set_temperature` (with a `value`), `turn_on`, or `turn_off`
 for that card; HA re-checks that the card is a heating popup backed by a
-climate control entity before calling the service.
+climate control entity before calling the service. With no control
+entity the overlay is a local preview and those messages are not sent.
 
 - HA entity change → `state.py` formats compact per-card values →
   `cards` push. The panel-owned hardware path uses `relay_state` reports
@@ -455,7 +456,9 @@ apply and is authoritative):
   `climate` control entity, which is `popup_entity` when the card itself
   shows a `sensor`, or the card's own `entity` when that is a climate.
   The card can therefore show a room sensor while the overlay sets the
-  thermostat.
+  thermostat. Both may be omitted to publish a preview: the card and
+  overlay use the compiled-in demo values and the popup does not send
+  Home Assistant actions.
 - The document has no `checksum` member. HA hashes the UTF-8 bytes of
   `layout` as sent; the panel hashes the same bytes off the wire. No
   canonical-JSON encoding is required on either side.
@@ -658,14 +661,17 @@ UX:
   edges; overlaps flagged. The shared header/footer render as selectable
   bands at top and bottom.
 - Selecting an instance shows its **Card content**: a searchable entity
-  picker limited to the component's domains, title, subtitle mode (auto
-  room / hidden / custom), and a tap action. A heating card may use
-  **Open heating controls**, which opens the temperature overlay instead
-  of navigating; its **Control entity** picker chooses the climate
-  thermostat while the card itself can keep showing a room sensor. Auto
-  room subtitles hide when the entity is in the panel device's own area.
-  The panel below it shows one binding row per declared slot for unmapped
-  cards; the subject list is finite because the data model is fixed.
+  picker limited to the component's domains (heating cards narrow sensors
+  to temperature sensors), title, subtitle mode (auto room / hidden /
+  custom), and a tap action. A heating card may use **Open heating
+  controls**, which opens the temperature overlay instead of navigating;
+  its **Control entity** picker chooses the climate thermostat while the
+  card itself can keep showing a room sensor. Leaving either entity blank
+  is allowed as a preview: the card shows “Unavailable” and the overlay
+  still opens with demo values. Auto room subtitles hide when the entity
+  is in the panel device's own area. The panel below it shows one binding
+  row per declared slot for unmapped cards; the subject list is finite
+  because the data model is fixed.
 - Selecting the header edits its title override and which widgets show
   (clock, indoor/outside values, weather, back, gear, notifications,
   timers). Selecting the footer edits up to four tabs: label, target

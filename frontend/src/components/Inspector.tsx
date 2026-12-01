@@ -187,9 +187,25 @@ export function Inspector({
   const entity = instance.entity
     ? entities.find((item) => item.entity_id === instance.entity)
     : undefined;
-  const entityOptions = entities.filter((item) =>
-    entityDomains.includes(item.domain),
-  );
+  const entityOptions = entities.filter((item) => {
+    if (!entityDomains.includes(item.domain)) {
+      return false;
+    }
+    if (component.name === "heating_card" && item.domain === "sensor") {
+      if (item.device_class === "temperature") {
+        return true;
+      }
+      if (item.unit && (item.unit.includes("°") || /^[CF]$/.test(item.unit))) {
+        return true;
+      }
+      return (
+        !item.device_class &&
+        !item.unit &&
+        /heat|temp|thermo/i.test(`${item.entity_id} ${item.name}`)
+      );
+    }
+    return true;
+  });
   const climateOptions = entities.filter((item) => item.domain === "climate");
   const domain = entityDomain(instance.entity);
   const controlDomain =
@@ -286,7 +302,7 @@ export function Inspector({
                 onChange={setEntity}
                 allowEmpty
                 emptyLabel="No entity (demo bindings)"
-                placeholder="Search entities…"
+                placeholder="Unavailable — search to set"
                 ariaLabel="Card entity"
               />
               {entity ? (
@@ -294,7 +310,11 @@ export function Inspector({
                   {entity.state}
                   {entity.area_name ? ` · ${entity.area_name}` : ""}
                 </div>
-              ) : null}
+              ) : (
+                <div className="hp-hint">
+                  No entity selected — the card preview uses demo values.
+                </div>
+              )}
             </div>
             <div className="hp-field" style={{ marginTop: 8 }}>
               <label htmlFor="hp-card-title">Title</label>
@@ -434,13 +454,17 @@ export function Inspector({
                         ? "Use the card entity"
                         : "Choose a climate entity"
                     }
-                    placeholder="Search climate entities…"
+                    placeholder={
+                      domain === "climate"
+                        ? "Use the card entity"
+                        : "Unavailable — preview only"
+                    }
                     ariaLabel="Popup control entity"
                   />
                   <div className="hp-hint">
                     {controlDomain === "climate"
                       ? "The card shows live values; the popup sends temperature and power changes to this climate entity."
-                      : "This card is showing a non-climate entity, so choose the climate entity the popup should control."}
+                      : "Preview only — choose a climate control entity to enable temperature and power changes."}
                   </div>
                 </div>
               </>
