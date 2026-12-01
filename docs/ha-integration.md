@@ -349,12 +349,19 @@ JSON, one document per panel:
   "revision": 3,
   "device": "<panel device ID>",
   "chrome": {
-    "header": { "enabled": true, "title": "Kitchen" },
+    "header": {
+      "enabled": true,
+      "title": "Kitchen",
+      "widgets": {
+        "title": true, "clock": true, "inside": true, "weather": true,
+        "back": true, "panel": true, "notifications": true, "timers": true
+      }
+    },
     "footer": {
       "enabled": true,
       "tabs": [
-        { "label": "Home", "target": "home" },
-        { "label": "Rooms", "target": "rooms" }
+        { "label": "Home", "target": "home", "icon": "home" },
+        { "label": "Rooms", "target": "rooms", "icon": "rooms" }
       ]
     }
   },
@@ -400,8 +407,12 @@ apply and is authoritative):
 - **Chrome.** `chrome` configures the panel-wide header and footer.
   `header.enabled` and `footer.enabled` default to true; `header.title`
   overrides the room name (empty/absent uses the panel device's area).
-  `footer.tabs` holds at most four `{label, target}` entries, each target
-  naming an existing screen; the panel hides unused dock slots.
+  `header.widgets` toggles `title`, `clock`, `inside`, `weather`, `back`,
+  `panel`, `notifications`, and `timers`; omitted widgets stay visible.
+  `footer.tabs` holds at most four `{label, target, icon}` entries, each
+  target naming an existing screen; `icon` is a short slug from the
+  firmware's fixed glyph set (for example `home`, `rooms`, `lights`).
+  The panel hides unused dock slots and shows tabs in document order.
 - **Per-screen chrome.** A screen may set `chrome.header` or
   `chrome.footer` to `false` to remove that shared chrome on that screen
   only. It cannot add chrome the panel-wide config disabled.
@@ -635,10 +646,11 @@ UX:
   entity is in the panel device's own area. The panel below it shows one
   binding row per declared slot for unmapped cards; the subject list is
   finite because the data model is fixed.
-- Selecting the header edits its title override; selecting the footer
-  edits up to four tabs (label plus target screen). The Screen inspector
-  can remove either shared band from the current screen without changing
-  other screens.
+- Selecting the header edits its title override and which widgets show
+  (clock, indoor/outside values, weather, back, gear, notifications,
+  timers). Selecting the footer edits up to four tabs: label, target
+  screen, icon, and order. The Screen inspector can remove either shared
+  band from the current screen without changing other screens.
 - **Live preview:** the canvas renders the *actual* LVGL components via
   the project's exported `lved-runtime` WASM build, so the preview is the
   real thing, including fonts and bindings. The fallback is a plain web

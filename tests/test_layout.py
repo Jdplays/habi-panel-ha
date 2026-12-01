@@ -264,6 +264,34 @@ def test_accepts_global_chrome_and_screen_overrides() -> None:
     layout.validate_document(document, _registry(), DEVICE_ID)
 
 
+def test_accepts_header_widgets_and_footer_icons() -> None:
+    document = _document(
+        chrome={
+            "header": {
+                "enabled": True,
+                "title": "Kitchen",
+                "widgets": {
+                    "title": True,
+                    "clock": False,
+                    "inside": True,
+                    "weather": False,
+                    "back": False,
+                    "panel": True,
+                    "notifications": False,
+                    "timers": True,
+                },
+            },
+            "footer": {
+                "enabled": True,
+                "tabs": [
+                    {"label": "Home", "target": "home", "icon": "home"},
+                ],
+            },
+        }
+    )
+    layout.validate_document(document, _registry(), DEVICE_ID)
+
+
 def test_accepts_empty_chrome_and_hidden_screen_chrome() -> None:
     document = _document(
         chrome={
@@ -308,6 +336,30 @@ def test_accepts_empty_chrome_and_hidden_screen_chrome() -> None:
             "more than",
         ),
         ({"header": {"other": True}}, "unknown keys"),
+        ({"header": {"widgets": {"clock": "yes"}}}, "expected a boolean"),
+        ({"header": {"widgets": {"sidebar": True}}}, "unknown keys"),
+        (
+            {
+                "footer": {
+                    "tabs": [{"label": "Home", "target": "home", "icon": "Not Valid"}]
+                }
+            },
+            "lowercase letters",
+        ),
+        (
+            {
+                "footer": {
+                    "tabs": [
+                        {
+                            "label": "Home",
+                            "target": "home",
+                            "icon": "x" * (const.MAX_CHROME_ICON + 1),
+                        }
+                    ]
+                }
+            },
+            "longer than",
+        ),
     ],
 )
 def test_rejects_bad_chrome(chrome: dict[str, object], message: str) -> None:

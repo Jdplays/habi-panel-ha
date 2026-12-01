@@ -35,6 +35,8 @@ export interface Limits {
   max_chrome_tabs: number;
   max_chrome_tab_label: number;
   max_chrome_title: number;
+  max_chrome_icon: number;
+  chrome_header_widgets: string[];
 }
 
 export interface Registry {
@@ -68,14 +70,28 @@ export interface LayoutInstance {
   bindings?: Record<string, string>;
 }
 
+export type ChromeHeaderWidget =
+  | "title"
+  | "clock"
+  | "inside"
+  | "weather"
+  | "back"
+  | "panel"
+  | "notifications"
+  | "timers";
+
+export type ChromeWidgets = Record<ChromeHeaderWidget, boolean>;
+
 export interface ChromeTab {
   label: string;
   target: string;
+  icon: string;
 }
 
 export interface ChromeHeader {
   enabled: boolean;
   title: string;
+  widgets: ChromeWidgets;
 }
 
 export interface ChromeFooter {

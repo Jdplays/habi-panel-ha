@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent, PointerEvent as ReactPointerEvent } from "react";
 
 import {
+  chromeIconMdi,
   chromeMetrics,
   chromeVisible,
   clamp,
@@ -454,13 +455,24 @@ function ChromeBand({
       </div>
       {slot === "header" ? (
         <div className="hp-pinned-preview">
-          <strong>{chrome.header.title.trim() || "Room name"}</strong>
-          <span className="hp-pinned-meta">
-            Clock · inside · outside · weather
-          </span>
-          <span className="hp-pinned-meta">
-            Back · gear · notifications · timers
-          </span>
+          {chrome.header.widgets.title ? (
+            <strong>{chrome.header.title.trim() || "Room name"}</strong>
+          ) : null}
+          {[
+            chrome.header.widgets.clock ? "Clock" : "",
+            chrome.header.widgets.inside ? "Inside" : "",
+            chrome.header.widgets.weather ? "Weather + outside" : "",
+            chrome.header.widgets.back ? "Back" : "",
+            chrome.header.widgets.panel ? "Gear" : "",
+            chrome.header.widgets.notifications ? "Notifications" : "",
+            chrome.header.widgets.timers ? "Timers" : "",
+          ]
+            .filter(Boolean)
+            .map((label) => (
+              <span className="hp-pinned-meta" key={label}>
+                {label}
+              </span>
+            ))}
         </div>
       ) : (
         <div className="hp-pinned-tabs">
@@ -469,6 +481,7 @@ function ChromeBand({
           ) : (
             chrome.footer.tabs.map((tab) => (
               <span className="hp-chrome-chip" key={tab.target}>
+                <ha-icon icon={chromeIconMdi(tab.icon)} />
                 {tab.label}
                 <small>{tab.target}</small>
               </span>

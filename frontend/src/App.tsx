@@ -23,6 +23,7 @@ import {
   clamp,
   createBlankScreen,
   defaultChrome,
+  defaultTabIcon,
   findFreeSpot,
   fromDocument,
   instanceRect,
@@ -570,7 +571,11 @@ export function App({ hass }: { hass?: Hass }) {
           ...chrome.footer,
           tabs: [
             ...chrome.footer.tabs,
-            { label: chromeTabLabel(screen.id), target: screen.id },
+            {
+              label: chromeTabLabel(screen.id),
+              target: screen.id,
+              icon: defaultTabIcon(screen.id),
+            },
           ],
         },
       });

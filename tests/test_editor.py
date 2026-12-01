@@ -85,6 +85,8 @@ async def test_registry_command_returns_editor_contract(
         "max_chrome_tabs": const.MAX_CHROME_TABS,
         "max_chrome_tab_label": const.MAX_CHROME_TAB_LABEL,
         "max_chrome_title": const.MAX_CARD_TEXT,
+        "max_chrome_icon": const.MAX_CHROME_ICON,
+        "chrome_header_widgets": list(const.CHROME_HEADER_WIDGETS),
     }
 
 

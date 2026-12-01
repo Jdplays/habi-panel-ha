@@ -1,7 +1,9 @@
 import type {
   ChromeConfig,
+  ChromeHeaderWidget,
   ChromeSlot,
   ChromeTab,
+  ChromeWidgets,
   ComponentInfo,
   DraftInstance,
   DraftScreen,
@@ -35,6 +37,71 @@ export const CARD_TITLES: Record<string, string> = {
   heating_card: "Heating",
   blinds_card: "Blinds",
 };
+
+export const CHROME_HEADER_WIDGETS: Array<{
+  id: ChromeHeaderWidget;
+  label: string;
+}> = [
+  { id: "title", label: "Room / title" },
+  { id: "clock", label: "Clock and date" },
+  { id: "inside", label: "Indoor temperature" },
+  { id: "weather", label: "Weather and outside" },
+  { id: "back", label: "Back button" },
+  { id: "panel", label: "Panel settings button" },
+  { id: "notifications", label: "Notifications" },
+  { id: "timers", label: "Timers" },
+];
+
+export const CHROME_ICONS: Array<{ id: string; label: string; mdi: string }> = [
+  { id: "home", label: "Home", mdi: "mdi:home" },
+  { id: "rooms", label: "Rooms / grid", mdi: "mdi:view-grid" },
+  { id: "scenes", label: "Scenes / layers", mdi: "mdi:layers" },
+  { id: "cameras", label: "Camera", mdi: "mdi:video" },
+  { id: "lights", label: "Light", mdi: "mdi:lightbulb" },
+  { id: "climate", label: "Heating", mdi: "mdi:fire" },
+  { id: "blinds", label: "Blinds", mdi: "mdi:blinds" },
+  { id: "settings", label: "Settings", mdi: "mdi:cog" },
+  { id: "star", label: "Star", mdi: "mdi:star" },
+  { id: "music", label: "Music", mdi: "mdi:music" },
+  { id: "lock", label: "Lock", mdi: "mdi:lock" },
+  { id: "power", label: "Power", mdi: "mdi:power" },
+  { id: "clock", label: "Clock", mdi: "mdi:clock-outline" },
+  { id: "calendar", label: "Calendar", mdi: "mdi:calendar" },
+  { id: "dashboard", label: "Dashboard", mdi: "mdi:view-dashboard" },
+  { id: "user", label: "User", mdi: "mdi:account" },
+];
+
+const CHROME_ICON_IDS = new Set(CHROME_ICONS.map((icon) => icon.id));
+
+export function chromeIconMdi(icon: string): string {
+  return CHROME_ICONS.find((item) => item.id === icon)?.mdi ?? "mdi:circle";
+}
+
+export function defaultChromeWidgets(): ChromeWidgets {
+  return {
+    title: true,
+    clock: true,
+    inside: true,
+    weather: true,
+    back: true,
+    panel: true,
+    notifications: true,
+    timers: true,
+  };
+}
+
+export function defaultTabIcon(target: string): string {
+  const key = target.toLowerCase();
+  if (key.includes("home")) return "home";
+  if (key.includes("room")) return "rooms";
+  if (key.includes("scene")) return "scenes";
+  if (key.includes("camera")) return "cameras";
+  if (key.includes("light")) return "lights";
+  if (key.includes("heat") || key.includes("climate")) return "climate";
+  if (key.includes("blind") || key.includes("cover")) return "blinds";
+  if (key.includes("setting")) return "settings";
+  return "dashboard";
+}
 
 export function uid(prefix: string): string {
   counter += 1;
@@ -143,12 +210,13 @@ export function chromeTabLabel(id: string): string {
 
 export function defaultChrome(screens: Array<{ id: string }> = []): ChromeConfig {
   return {
-    header: { enabled: true, title: "" },
+    header: { enabled: true, title: "", widgets: defaultChromeWidgets() },
     footer: {
       enabled: true,
       tabs: screens.slice(0, 4).map((screen) => ({
         label: chromeTabLabel(screen.id),
         target: screen.id,
+        icon: defaultTabIcon(screen.id),
       })),
     },
   };
@@ -166,6 +234,9 @@ function sanitizeTabs(tabs: ChromeTab[], screens: Array<{ id: string }>): Chrome
     clean.push({
       label: (tab.label || chromeTabLabel(tab.target)).slice(0, 24),
       target: tab.target,
+      icon: CHROME_ICON_IDS.has(tab.icon)
+        ? tab.icon
+        : defaultTabIcon(tab.target),
     });
     if (clean.length >= 4) {
       break;
@@ -176,10 +247,12 @@ function sanitizeTabs(tabs: ChromeTab[], screens: Array<{ id: string }>): Chrome
 
 function normalizeChrome(chrome: ChromeConfig | undefined, screens: Array<{ id: string }>): ChromeConfig {
   const fallback = defaultChrome(screens);
+  const widgets = { ...defaultChromeWidgets(), ...(chrome?.header?.widgets ?? {}) };
   return {
     header: {
       enabled: chrome?.header?.enabled ?? fallback.header.enabled,
       title: chrome?.header?.title ?? "",
+      widgets,
     },
     footer: {
       enabled: chrome?.footer?.enabled ?? fallback.footer.enabled,
@@ -199,7 +272,7 @@ function legacyChrome(
     screen.instances.some((instance) => instance.component === FOOTER_COMPONENT),
   );
   return {
-    header: { enabled: header, title: "" },
+    header: { enabled: header, title: "", widgets: defaultChromeWidgets() },
     footer: {
       enabled: footer,
       tabs: footer ? defaultChrome(screens).footer.tabs : [],
@@ -543,6 +616,11 @@ export function validateDraft(
       errors.push(`The footer has more than one tab for "${tab.target}".`);
     }
     tabTargets.add(tab.target);
+    if (!/^[a-z][a-z0-9_]*$/.test(tab.icon)) {
+      errors.push(`The footer tab "${tab.label}" needs a valid icon.`);
+    } else if (tab.icon.length > registry.limits.max_chrome_icon) {
+      errors.push(`The footer tab icon "${tab.icon}" is too long.`);
+    }
   }
   const cardIds = new Set<string>();
   const components = componentMap(registry);

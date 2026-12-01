@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -26,10 +27,12 @@ TOP_LEVEL_KEYS = frozenset(
 )
 SCREEN_KEYS = frozenset({"id", "instances", "chrome"})
 CHROME_KEYS = frozenset({"header", "footer"})
-CHROME_HEADER_KEYS = frozenset({"enabled", "title"})
+CHROME_HEADER_KEYS = frozenset({"enabled", "title", "widgets"})
+CHROME_HEADER_WIDGETS = frozenset(const.CHROME_HEADER_WIDGETS)
 CHROME_FOOTER_KEYS = frozenset({"enabled", "tabs"})
-CHROME_TAB_KEYS = frozenset({"label", "target"})
+CHROME_TAB_KEYS = frozenset({"label", "target", "icon"})
 SCREEN_CHROME_KEYS = frozenset({"header", "footer"})
+CHROME_ICON = re.compile(r"^[a-z][a-z0-9_]*$")
 INSTANCE_KEYS = frozenset(
     {
         "component",
@@ -119,6 +122,13 @@ def _validate_chrome(chrome: Any, path: str, screen_ids: set[str]) -> None:
             _boolean(header["enabled"], f"{path}.header.enabled")
         if "title" in header:
             _card_text(header["title"], f"{path}.header.title")
+        widgets = header.get("widgets")
+        if widgets is not None:
+            if not isinstance(widgets, dict):
+                _fail(f"{path}.header.widgets", "expected an object")
+            _check_keys(widgets, CHROME_HEADER_WIDGETS, f"{path}.header.widgets")
+            for name, visible in widgets.items():
+                _boolean(visible, f"{path}.header.widgets.{name}")
 
     footer = chrome.get("footer")
     if footer is None:
@@ -153,6 +163,15 @@ def _validate_chrome(chrome: Any, path: str, screen_ids: set[str]) -> None:
         target = _string(tab.get("target"), f"{tab_path}.target")
         if target not in screen_ids:
             _fail(f"{tab_path}.target", f"unknown screen {target!r}")
+        if "icon" in tab:
+            icon = _string(tab["icon"], f"{tab_path}.icon")
+            if len(icon) > const.MAX_CHROME_ICON:
+                _fail(
+                    f"{tab_path}.icon",
+                    f"longer than {const.MAX_CHROME_ICON} characters",
+                )
+            if not CHROME_ICON.match(icon):
+                _fail(f"{tab_path}.icon", "use only lowercase letters, digits or '_'")
 
 
 def _check_size_pair(

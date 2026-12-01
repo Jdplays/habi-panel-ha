@@ -2,9 +2,12 @@ import {
   CARD_CONTROL_DOMAINS,
   CARD_ENTITY_DOMAINS,
   CARD_TITLES,
+  CHROME_HEADER_WIDGETS,
+  CHROME_ICONS,
   chromeTabLabel,
   componentMap,
   componentSupportsEntity,
+  defaultTabIcon,
   entityDomain,
   sanitizeScreenId,
 } from "../model";
@@ -559,6 +562,31 @@ function ChromeSettings({
             Leave blank to use the panel device's room name.
           </div>
         </div>
+        <div className="hp-divider" />
+        <h3 style={{ marginTop: 0 }}>Widgets</h3>
+        <div className="hp-widget-grid">
+          {CHROME_HEADER_WIDGETS.map((widget) => (
+            <label className="hp-check" key={widget.id}>
+              <input
+                type="checkbox"
+                checked={chrome.header.widgets[widget.id]}
+                onChange={(event) =>
+                  onChromeChange({
+                    ...chrome,
+                    header: {
+                      ...chrome.header,
+                      widgets: {
+                        ...chrome.header.widgets,
+                        [widget.id]: event.target.checked,
+                      },
+                    },
+                  })
+                }
+              />
+              {widget.label}
+            </label>
+          ))}
+        </div>
       </div>
     );
   }
@@ -579,12 +607,19 @@ function ChromeSettings({
         ...chrome.footer,
         tabs: [
           ...tabs,
-          { label: chromeTabLabel(target.id), target: target.id },
+          {
+            label: chromeTabLabel(target.id),
+            target: target.id,
+            icon: defaultTabIcon(target.id),
+          },
         ],
       },
     });
   };
-  const updateTab = (index: number, patch: { label?: string; target?: string }) => {
+  const updateTab = (
+    index: number,
+    patch: { label?: string; target?: string; icon?: string },
+  ) => {
     onChromeChange({
       ...chrome,
       footer: {
@@ -593,6 +628,18 @@ function ChromeSettings({
           position === index ? { ...tab, ...patch } : tab,
         ),
       },
+    });
+  };
+  const moveTab = (index: number, offset: number) => {
+    const next = index + offset;
+    if (next < 0 || next >= tabs.length) {
+      return;
+    }
+    const reordered = [...tabs];
+    [reordered[index], reordered[next]] = [reordered[next], reordered[index]];
+    onChromeChange({
+      ...chrome,
+      footer: { ...chrome.footer, tabs: reordered },
     });
   };
 
@@ -626,50 +673,89 @@ function ChromeSettings({
         </p>
       ) : (
         tabs.map((tab, index) => (
-          <div className="hp-tab-row" key={`${tab.target}-${index}`}>
-            <input
-              className="hp-input"
-              maxLength={registry.limits.max_chrome_tab_label}
-              aria-label="Tab label"
-              value={tab.label}
-              onChange={(event) =>
-                updateTab(index, { label: event.target.value })
-              }
-            />
-            <select
-              className="hp-select"
-              aria-label="Tab target screen"
-              value={tab.target}
-              onChange={(event) =>
-                updateTab(index, { target: event.target.value })
-              }
-            >
-              {screens.map((screen) => (
-                <option
-                  value={screen.id}
-                  key={screen.key}
-                  disabled={
-                    screen.id !== tab.target && usedTargets.has(screen.id)
-                  }
-                >
-                  {screen.id}
-                </option>
-              ))}
-            </select>
-            <button
-              className="hp-button small danger"
-              onClick={() =>
-                onChromeChange({
-                  ...chrome,
-                  footer: {
-                    ...chrome.footer,
-                    tabs: tabs.filter((_, position) => position !== index),
-                  },
-                })
-              }
-            >
-              Remove
-            </button>
+          <div className="hp-tab-card" key={`${tab.target}-${index}`}>
+            <div className="hp-tab-row">
+              <input
+                className="hp-input"
+                maxLength={registry.limits.max_chrome_tab_label}
+                aria-label="Tab label"
+                value={tab.label}
+                onChange={(event) =>
+                  updateTab(index, { label: event.target.value })
+                }
+              />
+              <select
+                className="hp-select"
+                aria-label="Tab target screen"
+                value={tab.target}
+                onChange={(event) => {
+                  const target = event.target.value;
+                  const icon =
+                    tab.icon === defaultTabIcon(tab.target)
+                      ? defaultTabIcon(target)
+                      : tab.icon;
+                  updateTab(index, { target, icon });
+                }}
+              >
+                {screens.map((screen) => (
+                  <option
+                    value={screen.id}
+                    key={screen.key}
+                    disabled={
+                      screen.id !== tab.target && usedTargets.has(screen.id)
+                    }
+                  >
+                    {screen.id}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="hp-button small danger"
+                onClick={() =>
+                  onChromeChange({
+                    ...chrome,
+                    footer: {
+                      ...chrome.footer,
+                      tabs: tabs.filter((_, position) => position !== index),
+                    },
+                  })
+                }
+              >
+                Remove
+              </button>
+            </div>
+            <div className="hp-tab-actions">
+              <select
+                className="hp-select"
+                aria-label="Tab icon"
+                value={tab.icon}
+                onChange={(event) =>
+                  updateTab(index, { icon: event.target.value })
+                }
+              >
+                {CHROME_ICONS.map((icon) => (
+                  <option value={icon.id} key={icon.id}>
+                    {icon.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="hp-button small ghost"
+                aria-label="Move tab left"
+                onClick={() => moveTab(index, -1)}
+                disabled={index === 0}
+              >
+                ←
+              </button>
+              <button
+                className="hp-button small ghost"
+                aria-label="Move tab right"
+                onClick={() => moveTab(index, 1)}
+                disabled={index === tabs.length - 1}
+              >
+                →
+              </button>
+            </div>
           </div>
         ))
       )}

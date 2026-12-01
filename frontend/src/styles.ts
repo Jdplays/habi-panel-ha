@@ -309,6 +309,7 @@ export const EDITOR_CSS = `
   color: var(--hp-text);
   font-size: 11px;
 }
+.hp-chrome-chip ha-icon { --mdc-icon-size: 14px; color: var(--hp-accent); }
 .hp-chrome-chip small { color: var(--hp-muted); font-size: 9px; }
 .hp-chrome-row {
   display: flex;
@@ -332,12 +333,31 @@ export const EDITOR_CSS = `
 .hp-chrome-row input[type="checkbox"], .hp-check input[type="checkbox"] {
   accent-color: var(--hp-accent);
 }
+.hp-tab-card {
+  border: 1px solid var(--hp-line);
+  border-radius: 10px;
+  padding: 8px;
+  margin-bottom: 8px;
+  background: rgba(255,255,255,.02);
+}
 .hp-tab-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto;
   gap: 6px;
-  margin-bottom: 6px;
 }
+.hp-tab-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.hp-tab-actions .hp-select { flex: 1 1 auto; min-width: 0; }
+.hp-widget-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+.hp-widget-grid .hp-check { margin-top: 2px; }
 
 .hp-instance {
   position: absolute;

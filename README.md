@@ -35,7 +35,8 @@ drag, resize, snap, and flag overlaps; pick components from the palette;
 configure each card's entity, title, area-aware subtitle, and tap action;
 manage screens; and publish. The shared header and footer live in their
 own Chrome section: enable or disable them for the panel, edit the header
-title and footer tabs, or remove either one from an individual screen.
+title and widget visibility, choose footer tab labels/icons/order and
+target screens, or remove either one from an individual screen.
 The editor shows the revision the panel last applied, supports
 reset-to-default, duplicates, and a home-card preset. It uses a
 registry-driven web preview today; the real LVGL WASM preview is a
