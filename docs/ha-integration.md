@@ -2,9 +2,10 @@
 
 Status: phases 1–4 implemented, plus per-card live data for the home
 cards: relay state, layout authoring and delivery, the WYSIWYG editor,
-global header/footer chrome with per-screen removal, and entity-backed
+global header/footer chrome with per-screen removal, entity-backed
 lights, climate, and covers with titles, area-aware subtitles, and tap
-actions. The remaining HA-owned channels (weather,
+actions, plus an in-place heating popup with a temperature picker. The
+remaining HA-owned channels (weather,
 notices, timers, and the richer light layers) are the plan. The editor's
 live preview currently uses the web renderer; the LVGL WASM renderer is
 a follow-up. This document covers everything that runs on the Home
@@ -327,13 +328,22 @@ layout bootstrap and whenever a mapped entity changes.
 ### Actions
 
 A card's tap action is one of `none`, `toggle`, `turn_on`, `turn_off`,
-or `navigate` (to another layout screen). Service actions are executed
-server-side with `homeassistant.toggle`/`turn_on`/`turn_off` on the
-card's entity. The panel sends `{"type":"habi_panel/action","card":
-"<id>","action":"toggle"}`; HA looks the card up in the stored document,
-checks that the action matches, and only then calls the service. A
-compromised panel can therefore only run the actions an admin already
-published. `navigate` is handled locally on the panel.
+`navigate` (to another layout screen), or `popup` (an in-place overlay).
+Service actions are executed server-side with
+`homeassistant.toggle`/`turn_on`/`turn_off` on the card's entity. The
+panel sends `{"type":"habi_panel/action","card":"<id>","action":"toggle"}`;
+HA looks the card up in the stored document, checks that the action
+matches, and only then calls the service. A compromised panel can
+therefore only run the actions an admin already published. `navigate` is
+handled locally on the panel.
+
+The heating popup is also local: `action: "popup"` with `popup:
+"heating"` opens the compiled heating overlay over the current screen.
+HA's card values include numeric `current`, `target_value`, and
+`enabled`, which seed the overlay. Moving the dial or pressing the power
+button sends `set_temperature` (with a `value`), `turn_on`, or `turn_off`
+for that card; HA re-checks that the card is a heating popup backed by a
+climate entity before calling the service.
 
 - HA entity change → `state.py` formats compact per-card values →
   `cards` push. The panel-owned hardware path uses `relay_state` reports
@@ -431,14 +441,16 @@ apply and is authoritative):
   int/string/float types. The data model is fixed — a document can
   rewire, not invent.
 - Entity cards may add `id` (stable, unique per panel), `entity`,
-  `title`, `subtitle`, `action`, and `action_target`. `id` is required
-  when any of the other card fields appear. `entity` must be
+  `title`, `subtitle`, `action`, `action_target`, and `popup`. `id` is
+  required when any of the other card fields appear. `entity` must be
   `domain.object_id`; its domain must be accepted by that component.
   `title`/`subtitle` are at most 48 characters; an explicit empty
   subtitle hides it. `action` is `none`, `toggle`, `turn_on`,
-  `turn_off`, or `navigate`; service actions require a controllable
-  entity, and `navigate` requires an existing screen id in
-  `action_target`.
+  `turn_off`, `navigate`, or `popup`; service actions require a
+  controllable entity, and `navigate` requires an existing screen id in
+  `action_target`. `popup` is `heating` and requires `action: "popup"`,
+  a `heating_card`, and a `climate` entity; it opens the panel's local
+  temperature overlay instead of changing screens.
 - The document has no `checksum` member. HA hashes the UTF-8 bytes of
   `layout` as sent; the panel hashes the same bytes off the wire. No
   canonical-JSON encoding is required on either side.
@@ -525,7 +537,7 @@ and SHA-256 of each file). `scripts/sync_registry.py` refreshes the copy;
 ```json
 {
   "schema_version": 1,
-  "registry_version": "0.2.0",
+  "registry_version": "0.4.0",
   "components": [
     {
       "name": "context_header",
@@ -642,7 +654,9 @@ UX:
   bands at top and bottom.
 - Selecting an instance shows its **Card content**: an entity picker
   limited to the component's domains, title, subtitle mode (auto room /
-  hidden / custom), and a tap action. Auto room subtitles hide when the
+  hidden / custom), and a tap action. A heating card backed by a climate
+  entity may use **Open heating controls**, which opens the temperature
+  overlay instead of navigating. Auto room subtitles hide when the
   entity is in the panel device's own area. The panel below it shows one
   binding row per declared slot for unmapped cards; the subject list is
   finite because the data model is fixed.

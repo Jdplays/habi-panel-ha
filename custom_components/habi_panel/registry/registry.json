@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "registry_version": "0.3.0",
+  "registry_version": "0.4.0",
   "components": [
     {
       "name": "blind_controls",

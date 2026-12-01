@@ -45,7 +45,8 @@ follow-up.
 The home cards are now backed by Home Assistant entities: light/switch
 cards show on state and brightness, climate and temperature-sensor cards
 show current and target values, and cover cards show position and
-movement. Card taps can toggle, turn on/off, or navigate. Weather,
+movement. Card taps can toggle, turn on/off, navigate, or open an
+in-place heating overlay with a live temperature picker. Weather,
 notices, timers, and the richer light layers remain later phases.
 
 Relay names, icons, areas and visibility use Home Assistant's standard

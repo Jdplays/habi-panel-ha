@@ -222,6 +222,63 @@ async def test_card_action_operates_the_mapped_entity(
     await conn.close()
 
 
+async def test_heating_popup_sets_temperature(
+    hass: HomeAssistant,
+    paired_panel: MockConfigEntry,
+    panel_identity,
+    connect_panel,
+) -> None:
+    registry = er.async_get(hass)
+    climate = registry.async_get_or_create(
+        "climate", "demo", "living", suggested_object_id="living"
+    )
+    hass.states.async_set(
+        climate.entity_id,
+        "heat",
+        {
+            "friendly_name": "Living climate",
+            "current_temperature": 21.5,
+            "temperature": 22,
+            "temperature_unit": "°C",
+        },
+    )
+    manager: SessionManager = hass.data[const.DOMAIN]
+    await manager.async_save_layout(
+        paired_panel,
+        _document(
+            paired_panel.data[const.CONF_DEVICE_ID],
+            component="heating_card",
+            entity=climate.entity_id,
+            action="popup",
+            popup="heating",
+            x=24,
+            y=196,
+            w=324,
+            h=244,
+        ),
+    )
+    conn = await connect_panel(hass.http.app, panel_identity.access_token)
+    await _hello(conn, panel_identity.device_id)
+    await conn.next_message()  # bootstrap
+    await conn.next_message()  # cards
+
+    with patch.object(ServiceRegistry, "async_call", new_callable=AsyncMock) as call:
+        response = await conn.send(
+            const.TYPE_ACTION,
+            card="card_light",
+            action="set_temperature",
+            value=23.5,
+        )
+    assert response["success"] is True
+    call.assert_awaited_once_with(
+        "climate",
+        "set_temperature",
+        {"entity_id": climate.entity_id, "temperature": 23.5},
+        blocking=True,
+    )
+    await conn.close()
+
+
 async def test_card_action_must_match_the_layout(
     hass: HomeAssistant,
     paired_panel: MockConfigEntry,
@@ -340,6 +397,9 @@ async def test_climate_and_cover_values_are_formatted(
         "on": 1,
         "value": "21.5°C",
         "target": "Target 22°C",
+        "enabled": 1,
+        "current": 215,
+        "target_value": 220,
     }
     assert cards["card_cover"]["values"] == {
         "on": 1,

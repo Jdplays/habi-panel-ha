@@ -105,7 +105,8 @@ UNPAIR_SCHEMA: Any = {vol.Required("type"): const.TYPE_UNPAIR}
 CARD_ACTION_SCHEMA: Any = {
     vol.Required("type"): const.TYPE_ACTION,
     vol.Required("card"): cv.string,
-    vol.Required("action"): vol.In(sorted(cards.SERVICE_ACTIONS)),
+    vol.Required("action"): vol.In(sorted(cards.PANEL_ACTIONS)),
+    vol.Optional("value"): vol.Coerce(float),
 }
 
 
@@ -550,7 +551,55 @@ class SessionManager:
                 f"Unknown card {card_id!r}",
             )
             return
-        if action != card.action:
+        if action == "set_temperature":
+            if card.action != "popup" or card.popup != "heating":
+                connection.send_error(
+                    msg["id"],
+                    websocket_api.const.ERR_INVALID_FORMAT,
+                    f"Card {card_id!r} does not open a temperature popup",
+                )
+                return
+            if card.entity is None or card.entity_domain != "climate":
+                connection.send_error(
+                    msg["id"],
+                    websocket_api.const.ERR_INVALID_FORMAT,
+                    f"Card {card_id!r} has no climate entity",
+                )
+                return
+            value = msg.get("value")
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                connection.send_error(
+                    msg["id"],
+                    websocket_api.const.ERR_INVALID_FORMAT,
+                    "set_temperature requires a numeric value",
+                )
+                return
+            try:
+                await hass.services.async_call(
+                    "climate",
+                    "set_temperature",
+                    {"entity_id": card.entity, "temperature": float(value)},
+                    blocking=True,
+                )
+            except HomeAssistantError as err:
+                connection.send_error(
+                    msg["id"],
+                    websocket_api.const.ERR_NOT_ALLOWED,
+                    str(err),
+                )
+                return
+            connection.send_result(msg["id"])
+            return
+
+        if card.action == "popup":
+            if action not in {"turn_on", "turn_off"}:
+                connection.send_error(
+                    msg["id"],
+                    websocket_api.const.ERR_INVALID_FORMAT,
+                    f"Card {card_id!r} only accepts temperature or power changes",
+                )
+                return
+        elif action != card.action:
             connection.send_error(
                 msg["id"],
                 websocket_api.const.ERR_INVALID_FORMAT,

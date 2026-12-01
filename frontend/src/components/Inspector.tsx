@@ -208,14 +208,20 @@ export function Inspector({
       nextDomain && CARD_CONTROL_DOMAINS.has(nextDomain),
     );
     const currentAction = instance.action ?? "none";
+    const keepPopup =
+      currentAction === "popup" &&
+      component?.name === "heating_card" &&
+      nextDomain === "climate";
     const keepAction =
       currentAction === "navigate" ||
       currentAction === "none" ||
-      controllable;
+      controllable ||
+      keepPopup;
     onCardChange(instance.key, {
       entity: entityId || undefined,
       action: keepAction ? currentAction : "none",
       action_target: keepAction ? instance.action_target : undefined,
+      popup: keepAction ? instance.popup : undefined,
     });
   };
 
@@ -367,6 +373,10 @@ export function Inspector({
                         ? (instance.action_target ??
                           screens.find((item) => item.id !== screen.id)?.id)
                         : undefined,
+                    popup:
+                      next === "popup"
+                        ? (instance.popup ?? "heating")
+                        : undefined,
                   });
                 }}
               >
@@ -381,8 +391,35 @@ export function Inspector({
                   Turn entity off
                 </option>
                 <option value="navigate">Navigate to screen</option>
+                <option
+                  value="popup"
+                  disabled={component.name !== "heating_card" || domain !== "climate"}
+                >
+                  Open heating controls
+                </option>
               </select>
             </div>
+            {action === "popup" ? (
+              <div className="hp-field" style={{ marginTop: 8 }}>
+                <label htmlFor="hp-card-popup">Popup</label>
+                <select
+                  id="hp-card-popup"
+                  className="hp-select"
+                  value={instance.popup ?? "heating"}
+                  onChange={(event) =>
+                    onCardChange(instance.key, {
+                      popup: event.target.value,
+                    })
+                  }
+                >
+                  <option value="heating">Heating controls</option>
+                </select>
+                <div className="hp-hint">
+                  Opens the temperature overlay over this screen. The dial and
+                  power button apply to this entity.
+                </div>
+              </div>
+            ) : null}
             {action === "navigate" ? (
               <div className="hp-field" style={{ marginTop: 8 }}>
                 <label htmlFor="hp-card-target">Target screen</label>

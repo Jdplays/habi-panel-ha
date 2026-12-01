@@ -492,6 +492,9 @@ export function stripDraft(instance: LayoutInstance): LayoutInstance {
   if (instance.action_target !== undefined) {
     clean.action_target = instance.action_target;
   }
+  if (instance.popup !== undefined) {
+    clean.popup = instance.popup;
+  }
   if (instance.bindings && Object.keys(instance.bindings).length > 0) {
     clean.bindings = { ...instance.bindings };
   }
@@ -678,7 +681,8 @@ export function validateDraft(
         instance.title !== undefined ||
         instance.subtitle !== undefined ||
         instance.action !== undefined ||
-        instance.action_target !== undefined;
+        instance.action_target !== undefined ||
+        instance.popup !== undefined;
       if (hasCard) {
         if (!componentSupportsEntity(component.name)) {
           errors.push(`${component.name} does not support card data.`);
@@ -710,11 +714,33 @@ export function validateDraft(
           errors.push(`${component.name} subtitle is too long.`);
         }
         const action = instance.action ?? "none";
-        if (!["none", "toggle", "turn_on", "turn_off", "navigate"].includes(action)) {
+        if (
+          ![
+            "none",
+            "toggle",
+            "turn_on",
+            "turn_off",
+            "navigate",
+            "popup",
+          ].includes(action)
+        ) {
           errors.push(`${component.name} has an invalid action.`);
         } else if (action === "navigate") {
           if (!instance.action_target || !screenIds.has(instance.action_target)) {
             errors.push(`${component.name} navigates to an unknown screen.`);
+          }
+        } else if (action === "popup") {
+          if (component.name !== "heating_card") {
+            errors.push(`${component.name} cannot open the heating popup.`);
+          }
+          if (instance.popup !== "heating") {
+            errors.push(`${component.name} has an invalid popup.`);
+          }
+          if (domain !== "climate") {
+            errors.push(`${component.name} needs a climate entity for the popup.`);
+          }
+          if (instance.action_target !== undefined) {
+            errors.push(`${component.name} has an action target with a popup.`);
           }
         } else if (action !== "none") {
           if (!instance.entity) {
@@ -724,6 +750,9 @@ export function validateDraft(
           }
         } else if (instance.action_target !== undefined) {
           errors.push(`${component.name} has an action target without navigate.`);
+        }
+        if (action !== "popup" && instance.popup !== undefined) {
+          errors.push(`${component.name} has a popup without a popup action.`);
         }
       }
 

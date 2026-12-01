@@ -48,9 +48,12 @@ INSTANCE_KEYS = frozenset(
         "subtitle",
         "action",
         "action_target",
+        "popup",
     }
 )
-CARD_KEYS = frozenset({"id", "entity", "title", "subtitle", "action", "action_target"})
+CARD_KEYS = frozenset(
+    {"id", "entity", "title", "subtitle", "action", "action_target", "popup"}
+)
 MAX_SCREEN_ID = 32
 
 
@@ -250,6 +253,22 @@ def _validate_card_fields(
                 f"{path}.action",
                 f"{action!r} cannot control a {domain} entity",
             )
+
+    popup = instance.get("popup")
+    if action == "popup":
+        if popup not in cards.POPUP_TYPES:
+            _fail(
+                f"{path}.popup",
+                f"expected one of {sorted(cards.POPUP_TYPES)}",
+            )
+        if component != "heating_card":
+            _fail(f"{path}.popup", "only a heating card can open this popup")
+        if entity is None:
+            _fail(f"{path}.popup", "requires a climate entity")
+        if entity.split(".", 1)[0] != "climate":
+            _fail(f"{path}.popup", "requires a climate entity")
+    elif popup is not None:
+        _fail(f"{path}.popup", "only valid for a popup action")
 
     target = instance.get("action_target")
     if action == "navigate":

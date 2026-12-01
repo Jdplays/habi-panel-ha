@@ -149,11 +149,17 @@ def _heating_values(hass: HomeAssistant, state: Any) -> dict[str, Any]:
             target_text = action.replace("_", " ").title()
         else:
             target_text = state.state.replace("_", " ").title()
-        return {
+        values: dict[str, Any] = {
             "on": 1 if active else 0,
             "value": value,
             "target": target_text,
+            "enabled": 0 if state.state in UNAVAILABLE or state.state == "off" else 1,
         }
+        if isinstance(current, (int, float)) and not isinstance(current, bool):
+            values["current"] = round(float(current) * 10)
+        if isinstance(target, (int, float)) and not isinstance(target, bool):
+            values["target_value"] = round(float(target) * 10)
+        return values
 
     unit = attributes.get("unit_of_measurement")
     if not isinstance(unit, str):

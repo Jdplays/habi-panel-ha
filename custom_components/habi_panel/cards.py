@@ -19,7 +19,8 @@ ENTITY_DOMAINS: dict[str, frozenset[str]] = {
 }
 
 ENTITY_ID = re.compile(r"^[a-z][a-z0-9_]*\.[a-z0-9_]+$")
-CARD_ACTIONS = frozenset({"none", "toggle", "turn_on", "turn_off", "navigate"})
+CARD_ACTIONS = frozenset({"none", "toggle", "turn_on", "turn_off", "navigate", "popup"})
+POPUP_TYPES = frozenset({"heating"})
 CONTROL_DOMAINS = frozenset(
     {"light", "switch", "input_boolean", "fan", "climate", "cover"}
 )
@@ -28,6 +29,7 @@ SERVICE_ACTIONS: dict[str, str] = {
     "turn_on": "turn_on",
     "turn_off": "turn_off",
 }
+PANEL_ACTIONS = frozenset(SERVICE_ACTIONS) | {"set_temperature"}
 
 CARD_TITLES = {
     "main_light_card": "Lights",
@@ -47,6 +49,7 @@ class CardConfig:
     subtitle: str | None
     action: str
     action_target: str | None
+    popup: str | None
 
     @property
     def entity_domain(self) -> str | None:
@@ -110,7 +113,7 @@ def collect_cards(document: dict[str, Any] | None) -> list[CardConfig]:
                 entity is None
                 and title is None
                 and subtitle is None
-                and action != "navigate"
+                and action not in {"navigate", "popup"}
             ):
                 continue
             cards.append(
@@ -124,6 +127,11 @@ def collect_cards(document: dict[str, Any] | None) -> list[CardConfig]:
                     action_target=(
                         instance.get("action_target")
                         if isinstance(instance.get("action_target"), str)
+                        else None
+                    ),
+                    popup=(
+                        instance.get("popup")
+                        if isinstance(instance.get("popup"), str)
                         else None
                     ),
                 )

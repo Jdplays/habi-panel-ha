@@ -376,7 +376,10 @@ export function Canvas({
                         </span>
                         {instance.action && instance.action !== "none" ? (
                           <span className="hp-chip">
-                            <b>tap</b> {instance.action.replace("_", " ")}
+                            <b>tap</b>{" "}
+                            {instance.action === "popup"
+                              ? `popup ${instance.popup ?? "heating"}`
+                              : instance.action.replace("_", " ")}
                           </span>
                         ) : null}
                       </>

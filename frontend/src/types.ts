@@ -52,7 +52,8 @@ export type CardAction =
   | "toggle"
   | "turn_on"
   | "turn_off"
-  | "navigate";
+  | "navigate"
+  | "popup";
 
 export interface LayoutInstance {
   component: string;
@@ -63,6 +64,7 @@ export interface LayoutInstance {
   subtitle?: string;
   action?: CardAction;
   action_target?: string;
+  popup?: string;
   x?: number;
   y?: number;
   w?: number;
