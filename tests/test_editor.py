@@ -55,7 +55,9 @@ async def test_editor_panel_is_registered(
     assert panel.config is not None
     custom = panel.config["_panel_custom"]
     assert custom["name"] == const.EDITOR_ELEMENT
-    assert custom["module_url"] == (f"{const.EDITOR_STATIC_URL}/{const.EDITOR_MODULE}")
+    assert custom["module_url"].startswith(
+        f"{const.EDITOR_STATIC_URL}/{const.EDITOR_MODULE}?v="
+    )
     assert (editor.STATIC_DIR / const.EDITOR_MODULE).is_file()
 
 

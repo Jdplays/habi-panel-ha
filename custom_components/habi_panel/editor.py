@@ -21,6 +21,7 @@ from typing import Any
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant
+from homeassistant.loader import async_get_integration
 
 from . import const
 
@@ -75,6 +76,13 @@ async def async_setup_editor(hass: HomeAssistant) -> None:
         ]
     )
 
+    integration = await async_get_integration(hass, const.DOMAIN)
+    # The module URL changes with every release so an upgraded browser
+    # cannot keep serving the previous editor from its cache.
+    module_url = (
+        f"{const.EDITOR_STATIC_URL}/{const.EDITOR_MODULE}"
+        f"?v={integration.version or 'dev'}"
+    )
     parameters = inspect.signature(panel_custom.async_register_panel).parameters
     result = panel_custom.async_register_panel(
         hass,
@@ -82,7 +90,7 @@ async def async_setup_editor(hass: HomeAssistant) -> None:
         webcomponent_name=const.EDITOR_ELEMENT,
         sidebar_title="Panel layout",
         sidebar_icon="mdi:view-dashboard-edit",
-        module_url=f"{const.EDITOR_STATIC_URL}/{const.EDITOR_MODULE}",
+        module_url=module_url,
         config={"domain": const.DOMAIN},
         require_admin=True,
         **panel_options(parameters),
