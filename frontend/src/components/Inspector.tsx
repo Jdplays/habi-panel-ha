@@ -632,7 +632,8 @@ function EntityPicker({
       return;
     }
     const close = (event: PointerEvent) => {
-      if (box.current && !box.current.contains(event.target as Node)) {
+      const path = event.composedPath();
+      if (box.current && !path.includes(box.current)) {
         setOpen(false);
       }
     };
@@ -673,8 +674,9 @@ function EntityPicker({
             <button
               type="button"
               className={`hp-entity-option ${value ? "" : "selected"}`}
-              onMouseDown={(event) => {
+              onPointerDown={(event) => {
                 event.preventDefault();
+                event.stopPropagation();
                 onChange("");
                 setOpen(false);
               }}
@@ -694,8 +696,9 @@ function EntityPicker({
                   entity.entity_id === value ? "selected" : ""
                 }`}
                 key={entity.entity_id}
-                onMouseDown={(event) => {
+                onPointerDown={(event) => {
                   event.preventDefault();
+                  event.stopPropagation();
                   onChange(entity.entity_id);
                   setOpen(false);
                 }}

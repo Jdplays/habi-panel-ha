@@ -826,10 +826,19 @@ export function App({ hass }: { hass?: Hass }) {
         return;
       }
       const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)
-      ) {
+      const path =
+        typeof event.composedPath === "function" ? event.composedPath() : [];
+      const editing =
+        path.some(
+          (node) =>
+            node instanceof HTMLElement &&
+            ["INPUT", "SELECT", "TEXTAREA"].includes(node.tagName),
+        ) ||
+        Boolean(
+          target &&
+            ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName),
+        );
+      if (editing) {
         return;
       }
       if (event.key === "Escape") {
@@ -840,7 +849,7 @@ export function App({ hass }: { hass?: Hass }) {
       if (!selectedKey) {
         return;
       }
-      if (event.key === "Delete" || event.key === "Backspace") {
+      if (event.key === "Delete") {
         event.preventDefault();
         deleteInstance(selectedKey);
         return;
