@@ -1,7 +1,7 @@
 {
   "domain": "habi_panel",
   "name": "Habi Panel",
-  "version": "0.4.0b8",
+  "version": "0.4.0b9",
   "config_flow": true,
   "dependencies": ["websocket_api", "frontend", "panel_custom"],
   "iot_class": "local_push",
