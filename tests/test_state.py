@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.habi_panel import const
+from custom_components.habi_panel import const, state
 
 
 async def _connect_and_hello(hass, connect_panel, panel_identity):
@@ -31,6 +31,37 @@ def _relay_entity_id(hass: HomeAssistant, entry: MockConfigEntry, relay: int) ->
     )
     assert entity_id is not None
     return entity_id
+
+
+def test_header_payload_uses_weather_and_temperature(
+    hass: HomeAssistant, paired_panel: MockConfigEntry
+) -> None:
+    """The header gets a real clock, weather condition and temperatures."""
+    hass.states.async_set(
+        "weather.home",
+        "sunny",
+        {"temperature": 12.0, "temperature_unit": "°C"},
+    )
+    hass.states.async_set(
+        "sensor.office_temperature",
+        "21.5",
+        {"device_class": "temperature", "unit_of_measurement": "°C"},
+    )
+
+    payload = state.header_payload(
+        hass,
+        paired_panel,
+        {
+            "weather_entity": "weather.home",
+            "indoor_entity": "sensor.office_temperature",
+        },
+    )
+
+    assert payload["inside"] == "21.5°C"
+    assert payload["outside"] == "12°C"
+    assert payload["weather"] == "sunny"
+    assert len(payload["time"]) == 5
+    assert payload["date_time"] == f"{payload['date']} · {payload['time']}"
 
 
 async def test_two_relay_entities_are_created(
@@ -121,7 +152,7 @@ async def test_home_assistant_switch_sends_a_state_delta(
     )
     await hass.async_block_till_done()
 
-    message = await conn.next_message()
+    message = await conn.next_message_of_type(const.TYPE_STATE)
     assert message == {"type": const.TYPE_STATE, "relays": [True, False]}
     assert hass.states.get(entity_id).state is STATE_ON
     await conn.close()

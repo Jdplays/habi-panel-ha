@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
 from . import cards, const
 
@@ -75,6 +76,113 @@ def _area_name(hass: HomeAssistant, area_id: str | None) -> str | None:
         return None
     area = ar.async_get(hass).async_get_area(area_id)
     return area.name if area is not None else None
+
+
+def _temperature_sensor(state: Any) -> bool:
+    unit = state.attributes.get("unit_of_measurement")
+    return state.attributes.get("device_class") == "temperature" or (
+        isinstance(unit, str) and unit.startswith("°")
+    )
+
+
+def collect_header(document: dict[str, Any] | None) -> dict[str, str | None]:
+    """The header entity overrides from the layout, if any."""
+    if not isinstance(document, dict):
+        return {}
+    chrome = document.get("chrome")
+    if not isinstance(chrome, dict):
+        return {}
+    header = chrome.get("header")
+    if not isinstance(header, dict):
+        return {}
+    return {
+        key: header[key]
+        for key in ("weather_entity", "indoor_entity", "outdoor_entity")
+        if isinstance(header.get(key), str) and header.get(key)
+    }
+
+
+def resolve_header_entities(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    config: dict[str, str | None],
+) -> dict[str, str | None]:
+    """Resolve explicit header entities, with panel-area auto-detection."""
+    weather_entity = config.get("weather_entity")
+    if weather_entity is None:
+        weather_entities = sorted(
+            state.entity_id for state in hass.states.async_all("weather")
+        )
+        weather_entity = weather_entities[0] if weather_entities else None
+
+    indoor_entity = config.get("indoor_entity")
+    if indoor_entity is None:
+        panel_area = _panel_area_id(hass, entry)
+        if panel_area is not None:
+            candidates = sorted(
+                state.entity_id
+                for state in hass.states.async_all("sensor")
+                if _temperature_sensor(state)
+                and _entity_area_id(hass, state.entity_id) == panel_area
+            )
+            indoor_entity = candidates[0] if candidates else None
+
+    return {
+        "weather_entity": weather_entity,
+        "indoor_entity": indoor_entity,
+        "outdoor_entity": config.get("outdoor_entity"),
+    }
+
+
+def header_payload(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    config: dict[str, str | None],
+) -> dict[str, Any]:
+    """Format the clock, weather and temperatures for the header."""
+    resolved = resolve_header_entities(hass, entry, config)
+    weather = (
+        hass.states.get(resolved["weather_entity"])
+        if resolved["weather_entity"]
+        else None
+    )
+    indoor = (
+        hass.states.get(resolved["indoor_entity"])
+        if resolved["indoor_entity"]
+        else None
+    )
+    outdoor = (
+        hass.states.get(resolved["outdoor_entity"])
+        if resolved["outdoor_entity"]
+        else None
+    )
+
+    def state_temperature(state: Any) -> str | None:
+        if state is None:
+            return None
+        unit = state.attributes.get("unit_of_measurement")
+        if not isinstance(unit, str):
+            unit = ""
+        return _temperature(state.state, unit)
+
+    inside_text = state_temperature(indoor)
+    outside_text = state_temperature(outdoor)
+    if outside_text is None and weather is not None:
+        value = weather.attributes.get("temperature")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            outside_text = _temperature(value, _unit(hass, weather.attributes))
+
+    now = dt_util.now()
+    date_text = now.strftime("%a %d %b")
+    time_text = now.strftime("%H:%M")
+    return {
+        "time": time_text,
+        "date": date_text,
+        "date_time": f"{date_text} · {time_text}",
+        "inside": inside_text or "—",
+        "outside": outside_text or "—",
+        "weather": weather.state if weather is not None else "",
+    }
 
 
 def card_subtitle(

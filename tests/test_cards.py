@@ -180,8 +180,8 @@ async def test_entity_changes_push_updated_card_values(
 
     hass.states.async_set(entity_id, "off", {"friendly_name": "Kitchen lights"})
     await hass.async_block_till_done()
-    cards = await conn.next_message()
-    assert cards["type"] == const.TYPE_CARDS
+    cards = await conn.next_message_of_type(const.TYPE_CARDS)
+    assert cards is not None
     assert cards["cards"][0]["values"] == {"on": 0, "value": "Off"}
     await conn.close()
 

@@ -95,6 +95,9 @@ export interface ChromeHeader {
   enabled: boolean;
   title: string;
   widgets: ChromeWidgets;
+  weather_entity?: string;
+  indoor_entity?: string;
+  outdoor_entity?: string;
 }
 
 export interface ChromeFooter {

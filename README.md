@@ -42,6 +42,10 @@ reset-to-default, duplicates, and a home-card preset. It uses a
 registry-driven web preview today; the real LVGL WASM preview is a
 follow-up.
 
+The header now receives Home Assistant's local date/time, weather
+condition, and indoor/outdoor temperatures; the editor can pin the
+weather and temperature entities or leave them on auto-detect.
+
 The home cards are now backed by Home Assistant entities: light/switch
 cards show on state and brightness, climate and temperature-sensor cards
 show current and target values, and cover cards show position and

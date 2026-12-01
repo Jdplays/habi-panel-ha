@@ -325,6 +325,25 @@ The `cards` payload carries each card's stable `id`, `title`,
 `subtitle`, and a small `values` object. Values are pushed after the
 layout bootstrap and whenever a mapped entity changes.
 
+### Header clock, weather, and temperatures
+
+The header clock/date, weather condition, and indoor/outside
+temperatures are Home Assistant-owned. `chrome.header` may name
+`weather_entity` (a `weather.*`), `indoor_entity` and `outdoor_entity`
+(temperature `sensor.*`); any left blank is auto-detected (first weather
+entity, temperature sensor in the panel's device area, and the weather
+entity's temperature). HA pushes:
+
+```json
+{ "type": "habi_panel/header", "time": "14:35", "date": "Mon 19 Oct",
+  "date_time": "Mon 19 Oct · 14:35", "inside": "21.5°C",
+  "outside": "12°C", "weather": "sunny" }
+```
+
+after the layout bootstrap, whenever a selected entity changes, and once
+a minute for the clock. The panel stops its demo clock on the first
+header message and keeps the last known values if HA drops.
+
 ### Actions
 
 A card's tap action is one of `none`, `toggle`, `turn_on`, `turn_off`,
@@ -422,7 +441,10 @@ apply and is authoritative):
   overrides the room name (empty/absent uses the panel device's area).
   `header.widgets` toggles `title`, `clock`, `inside`, `weather`, `back`,
   `panel`, `notifications`, and `timers`; omitted widgets stay visible.
-  `footer.tabs` holds at most four `{label, target, icon}` entries, each
+  `header.weather_entity`, `indoor_entity`, and `outdoor_entity` are
+  optional entity overrides for live header data; blank values are
+  auto-detected. `footer.tabs` holds at most four `{label, target, icon}`
+  entries, each
   target naming an existing screen; `icon` is a short slug from the
   firmware's fixed glyph set (for example `home`, `rooms`, `lights`).
   The panel hides unused dock slots and shows tabs in document order.
@@ -672,11 +694,12 @@ UX:
   is in the panel device's own area. The panel below it shows one binding
   row per declared slot for unmapped cards; the subject list is finite
   because the data model is fixed.
-- Selecting the header edits its title override and which widgets show
+- Selecting the header edits its title override, which widgets show
   (clock, indoor/outside values, weather, back, gear, notifications,
-  timers). Selecting the footer edits up to four tabs: label, target
-  screen, icon, and order. The Screen inspector can remove either shared
-  band from the current screen without changing other screens.
+  timers), and the weather/indoor/outdoor entity pickers for live data.
+  Selecting the footer edits up to four tabs: label, target screen, icon,
+  and order. The Screen inspector can remove either shared band from the
+  current screen without changing other screens.
 - **Live preview:** the canvas renders the *actual* LVGL components via
   the project's exported `lved-runtime` WASM build, so the preview is the
   real thing, including fonts and bindings. The fallback is a plain web

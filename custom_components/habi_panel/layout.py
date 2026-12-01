@@ -27,7 +27,16 @@ TOP_LEVEL_KEYS = frozenset(
 )
 SCREEN_KEYS = frozenset({"id", "instances", "chrome"})
 CHROME_KEYS = frozenset({"header", "footer"})
-CHROME_HEADER_KEYS = frozenset({"enabled", "title", "widgets"})
+CHROME_HEADER_KEYS = frozenset(
+    {
+        "enabled",
+        "title",
+        "widgets",
+        "weather_entity",
+        "indoor_entity",
+        "outdoor_entity",
+    }
+)
 CHROME_HEADER_WIDGETS = frozenset(const.CHROME_HEADER_WIDGETS)
 CHROME_FOOTER_KEYS = frozenset({"enabled", "tabs"})
 CHROME_TAB_KEYS = frozenset({"label", "target", "icon"})
@@ -142,6 +151,27 @@ def _validate_chrome(chrome: Any, path: str, screen_ids: set[str]) -> None:
             _check_keys(widgets, CHROME_HEADER_WIDGETS, f"{path}.header.widgets")
             for name, visible in widgets.items():
                 _boolean(visible, f"{path}.header.widgets.{name}")
+        for key, domain in (
+            ("weather_entity", "weather"),
+            ("indoor_entity", "sensor"),
+            ("outdoor_entity", "sensor"),
+        ):
+            value = header.get(key)
+            if value is None:
+                continue
+            entity = _string(value, f"{path}.header.{key}")
+            if len(entity) > const.MAX_ENTITY_ID:
+                _fail(
+                    f"{path}.header.{key}",
+                    f"longer than {const.MAX_ENTITY_ID} characters",
+                )
+            if not cards.ENTITY_ID.match(entity):
+                _fail(
+                    f"{path}.header.{key}",
+                    "expected a Home Assistant entity id",
+                )
+            if entity.split(".", 1)[0] != domain:
+                _fail(f"{path}.header.{key}", f"expected a {domain} entity")
 
     footer = chrome.get("footer")
     if footer is None:

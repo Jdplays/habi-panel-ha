@@ -119,6 +119,7 @@ TYPE_UNPAIR: Final = "habi_panel/unpair"
 TYPE_BOOTSTRAP: Final = "habi_panel/bootstrap"
 TYPE_STATE: Final = "habi_panel/state"  # HA -> panel relay delta
 TYPE_CARDS: Final = "habi_panel/cards"  # HA -> panel card values
+TYPE_HEADER: Final = "habi_panel/header"  # HA -> panel clock/weather/temps
 TYPE_ACTION: Final = "habi_panel/action"  # panel -> HA simple action
 TYPE_RELAY_STATE: Final = "habi_panel/relay_state"  # panel -> HA report
 TYPE_MEDIA: Final = "habi_panel/media"  # later

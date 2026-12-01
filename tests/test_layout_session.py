@@ -49,6 +49,7 @@ async def test_hello_without_layout_sends_no_bootstrap(
     """HA has no document yet: the panel keeps its compiled-in UI."""
     conn = await connect_panel(hass.http.app, panel_identity.access_token)
     await _hello(conn, panel_identity.device_id)
+    assert (await conn.next_message())["type"] == const.TYPE_HEADER
     assert await conn.next_message_or_none(0.1) is None
     await conn.close()
 
@@ -117,6 +118,7 @@ async def test_registry_mismatch_skips_bootstrap(
     session = _manager(hass).session_for_entry(paired_panel.entry_id)
     assert session is not None
     assert session.registry_version == "9.9.9"
+    assert (await conn.next_message())["type"] == const.TYPE_HEADER
     assert await conn.next_message_or_none(0.1) is None
     await conn.close()
 
@@ -177,9 +179,8 @@ async def test_save_service_assigns_revision_and_pushes(
     assert result["pushed"] is True
     assert result["layout"]["revision"] == 1
 
-    message = await conn.next_message()
+    message = await conn.next_message_of_type(const.TYPE_BOOTSTRAP)
     assert message is not None
-    assert message["type"] == const.TYPE_BOOTSTRAP
     assert message["layout"]["revision"] == 1
     assert message["checksum"] == layout.checksum(message["layout"])
 
@@ -195,7 +196,9 @@ async def test_save_service_assigns_revision_and_pushes(
         return_response=True,
     )
     assert result["layout"]["revision"] == 2
-    assert (await conn.next_message())["layout"]["revision"] == 2
+    message = await conn.next_message_of_type(const.TYPE_BOOTSTRAP)
+    assert message is not None
+    assert message["layout"]["revision"] == 2
     await conn.close()
 
 
@@ -263,7 +266,7 @@ async def test_reset_service_pushes_reset_and_forgets(
         return_response=True,
     )
     assert result["pushed"] is True
-    assert await conn.next_message() == {
+    assert await conn.next_message_of_type(const.TYPE_BOOTSTRAP) == {
         "type": const.TYPE_BOOTSTRAP,
         "layout": None,
     }

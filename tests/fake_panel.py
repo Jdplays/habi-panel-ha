@@ -173,6 +173,15 @@ class PanelConnection:
         except AssertionError:
             return None
 
+    async def next_message_of_type(
+        self, msg_type: str, timeout: float = 2.0
+    ) -> dict[str, Any] | None:
+        """Consume messages until one of ``msg_type`` arrives."""
+        while True:
+            message = await self.next_message(timeout)
+            if message is None or message.get("type") == msg_type:
+                return message
+
     async def send(self, msg_type: str, **params: Any) -> dict[str, Any] | None:
         """Send a command; its response, or ``None`` if closed first."""
         msg_id = next(self._ids)

@@ -41,7 +41,10 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_track_state_change_event,
+    async_track_time_interval,
+)
 from homeassistant.util import dt as dt_util
 
 from . import cards, const, layout, pairing, state
@@ -260,6 +263,11 @@ class SessionManager:
         # connect/save/reset.
         self._card_configs: dict[str, dict[str, cards.CardConfig]] = {}
         self._card_unsub: dict[str, Callable[[], None]] = {}
+        # Header clock/weather/temperature data. The clock is re-sent on a
+        # timer; the entity subscriptions cover weather and temperatures.
+        self._header_configs: dict[str, dict[str, str | None]] = {}
+        self._header_unsub: dict[str, Callable[[], None]] = {}
+        self._header_clock_unsub: dict[str, Callable[[], None]] = {}
 
     # -- relay state ----------------------------------------------------
 
@@ -386,8 +394,10 @@ class SessionManager:
             pushed = await self._async_push_layout(entry, candidate)
             if pushed:
                 self.configure_cards(entry, candidate)
+                self.configure_header(entry, candidate)
             else:
                 self.unload_cards(entry.entry_id)
+                self.unload_header(entry.entry_id)
             self._notify_layout_updated(entry.entry_id)
             return candidate, pushed
 
@@ -406,6 +416,7 @@ class SessionManager:
         if session is not None:
             session.connection.send_message(layout.encode_reset())
         self.unload_cards(entry.entry_id)
+        self.unload_header(entry.entry_id)
         self._notify_layout_updated(entry.entry_id)
         return pushed
 
@@ -492,6 +503,60 @@ class SessionManager:
         if unsubscribe is not None:
             unsubscribe()
         self._card_configs.pop(entry_id, None)
+
+    def configure_header(
+        self, entry: ConfigEntry, document: dict[str, Any] | None
+    ) -> None:
+        """(Re)subscribe to header entities and start the clock push."""
+        self.unload_header(entry.entry_id)
+        config = state.collect_header(document)
+        self._header_configs[entry.entry_id] = config
+        resolved = state.resolve_header_entities(self.hass, entry, config)
+        entities = sorted(
+            {entity for entity in resolved.values() if entity is not None}
+        )
+        if entities:
+            self._header_unsub[entry.entry_id] = async_track_state_change_event(
+                self.hass,
+                entities,
+                functools.partial(self._handle_header_change, entry.entry_id),
+            )
+        self._header_clock_unsub[entry.entry_id] = async_track_time_interval(
+            self.hass,
+            functools.partial(self._send_header, entry),
+            dt.timedelta(minutes=1),
+        )
+        self._send_header(entry)
+
+    def unload_header(self, entry_id: str) -> None:
+        """Stop header subscriptions for a panel."""
+        unsubscribe = self._header_unsub.pop(entry_id, None)
+        if unsubscribe is not None:
+            unsubscribe()
+        clock_unsubscribe = self._header_clock_unsub.pop(entry_id, None)
+        if clock_unsubscribe is not None:
+            clock_unsubscribe()
+        self._header_configs.pop(entry_id, None)
+
+    def _send_header(self, entry: ConfigEntry) -> None:
+        """Push the current clock, weather, and temperatures to the panel."""
+        session = self.session_for_entry(entry.entry_id)
+        if session is None:
+            return
+        config = self._header_configs.get(entry.entry_id, {})
+        session.connection.send_message(
+            {
+                "type": const.TYPE_HEADER,
+                **state.header_payload(self.hass, entry, config),
+            }
+        )
+
+    @callback
+    def _handle_header_change(self, entry_id: str, event: Any) -> None:
+        """A header entity changed: push a fresh header snapshot."""
+        session = self.session_for_entry(entry_id)
+        if session is not None:
+            self._send_header(session.entry)
 
     def _send_cards(self, entry: ConfigEntry, payload: list[dict[str, Any]]) -> bool:
         """Push card values to a live panel."""
@@ -753,12 +818,12 @@ class SessionManager:
         # follows in the same post-hello window.
         async_dispatcher_send(self.hass, relay_signal(entry.entry_id))
         bootstrapped = await self._async_send_bootstrap(entry, session)
+        document = await self.layout_store.async_load(entry.entry_id)
         if bootstrapped:
-            self.configure_cards(
-                entry, await self.layout_store.async_load(entry.entry_id)
-            )
+            self.configure_cards(entry, document)
         else:
             self.unload_cards(entry.entry_id)
+        self.configure_header(entry, document)
         self._notify_layout_updated(entry.entry_id)
 
     async def handle_status(
@@ -830,6 +895,7 @@ class SessionManager:
         if session is not None and session.connection is connection:
             self._sessions.pop(entry_id, None)
             self.unload_cards(entry_id)
+            self.unload_header(entry_id)
             # Entities go unavailable; they keep their last known state.
             async_dispatcher_send(self.hass, relay_signal(entry_id))
             self._notify_layout_updated(entry_id)
@@ -840,3 +906,4 @@ class SessionManager:
         self._relay_states.pop(entry.entry_id, None)
         self._layout_locks.pop(entry.entry_id, None)
         self.unload_cards(entry.entry_id)
+        self.unload_header(entry.entry_id)

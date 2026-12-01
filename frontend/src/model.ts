@@ -253,6 +253,15 @@ function normalizeChrome(chrome: ChromeConfig | undefined, screens: Array<{ id: 
       enabled: chrome?.header?.enabled ?? fallback.header.enabled,
       title: chrome?.header?.title ?? "",
       widgets,
+      ...(chrome?.header?.weather_entity
+        ? { weather_entity: chrome.header.weather_entity }
+        : {}),
+      ...(chrome?.header?.indoor_entity
+        ? { indoor_entity: chrome.header.indoor_entity }
+        : {}),
+      ...(chrome?.header?.outdoor_entity
+        ? { outdoor_entity: chrome.header.outdoor_entity }
+        : {}),
     },
     footer: {
       enabled: chrome?.footer?.enabled ?? fallback.footer.enabled,

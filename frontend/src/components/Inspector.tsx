@@ -97,6 +97,7 @@ export function Inspector({
           slot={selectedChrome}
           screens={screens}
           registry={registry}
+          entities={entities}
           onChromeChange={onChromeChange}
         />
         <ScreenChromeSettings
@@ -723,15 +724,38 @@ function ChromeSettings({
   slot,
   screens,
   registry,
+  entities,
   onChromeChange,
 }: {
   chrome: ChromeConfig;
   slot: ChromeSlot;
   screens: DraftScreen[];
   registry: Registry;
+  entities: EntityInfo[];
   onChromeChange: (chrome: ChromeConfig) => void;
 }) {
   if (slot === "header") {
+    const weatherOptions = entities.filter(
+      (entity) => entity.domain === "weather",
+    );
+    const temperatureOptions = entities.filter(
+      (entity) =>
+        entity.domain === "sensor" &&
+        (entity.device_class === "temperature" ||
+          Boolean(entity.unit?.includes("°")) ||
+          /^[CF]$/.test(entity.unit ?? "")),
+    );
+    const setHeader = (
+      key: "weather_entity" | "indoor_entity" | "outdoor_entity",
+      value: string,
+    ) =>
+      onChromeChange({
+        ...chrome,
+        header: {
+          ...chrome.header,
+          [key]: value || undefined,
+        },
+      });
     return (
       <div className="hp-card">
         <div className="hp-instance-title">
@@ -797,6 +821,48 @@ function ChromeSettings({
               {widget.label}
             </label>
           ))}
+        </div>
+        <div className="hp-divider" />
+        <h3 style={{ marginTop: 0 }}>Live data</h3>
+        <div className="hp-field">
+          <label htmlFor="hp-header-weather">Weather entity</label>
+          <EntityPicker
+            entities={weatherOptions}
+            value={chrome.header.weather_entity}
+            onChange={(entityId) => setHeader("weather_entity", entityId)}
+            allowEmpty
+            emptyLabel="Auto — first weather entity"
+            placeholder="Auto"
+            ariaLabel="Header weather entity"
+          />
+        </div>
+        <div className="hp-field" style={{ marginTop: 8 }}>
+          <label htmlFor="hp-header-indoor">Indoor temperature</label>
+          <EntityPicker
+            entities={temperatureOptions}
+            value={chrome.header.indoor_entity}
+            onChange={(entityId) => setHeader("indoor_entity", entityId)}
+            allowEmpty
+            emptyLabel="Auto — panel room sensor"
+            placeholder="Auto"
+            ariaLabel="Header indoor temperature entity"
+          />
+        </div>
+        <div className="hp-field" style={{ marginTop: 8 }}>
+          <label htmlFor="hp-header-outdoor">Outdoor temperature</label>
+          <EntityPicker
+            entities={temperatureOptions}
+            value={chrome.header.outdoor_entity}
+            onChange={(entityId) => setHeader("outdoor_entity", entityId)}
+            allowEmpty
+            emptyLabel="Auto — weather entity"
+            placeholder="Auto"
+            ariaLabel="Header outdoor temperature entity"
+          />
+        </div>
+        <div className="hp-hint">
+          Date and time come from Home Assistant. Leave a picker on Auto to
+          detect the entity.
         </div>
       </div>
     );
