@@ -49,10 +49,20 @@ INSTANCE_KEYS = frozenset(
         "action",
         "action_target",
         "popup",
+        "popup_entity",
     }
 )
 CARD_KEYS = frozenset(
-    {"id", "entity", "title", "subtitle", "action", "action_target", "popup"}
+    {
+        "id",
+        "entity",
+        "title",
+        "subtitle",
+        "action",
+        "action_target",
+        "popup",
+        "popup_entity",
+    }
 )
 MAX_SCREEN_ID = 32
 
@@ -255,6 +265,22 @@ def _validate_card_fields(
             )
 
     popup = instance.get("popup")
+    popup_entity = instance.get("popup_entity")
+    if popup_entity is not None:
+        popup_entity = _string(popup_entity, f"{path}.popup_entity")
+        if len(popup_entity) > const.MAX_ENTITY_ID:
+            _fail(
+                f"{path}.popup_entity",
+                f"longer than {const.MAX_ENTITY_ID} characters",
+            )
+        if not cards.ENTITY_ID.match(popup_entity):
+            _fail(
+                f"{path}.popup_entity",
+                "expected a Home Assistant entity id",
+            )
+        if popup_entity.split(".", 1)[0] != "climate":
+            _fail(f"{path}.popup_entity", "expected a climate entity")
+
     if action == "popup":
         if popup not in cards.POPUP_TYPES:
             _fail(
@@ -264,11 +290,14 @@ def _validate_card_fields(
         if component != "heating_card":
             _fail(f"{path}.popup", "only a heating card can open this popup")
         if entity is None:
-            _fail(f"{path}.popup", "requires a climate entity")
-        if entity.split(".", 1)[0] != "climate":
-            _fail(f"{path}.popup", "requires a climate entity")
+            _fail(f"{path}.popup", "requires a card entity")
+        control_entity = popup_entity or entity
+        if control_entity is None or control_entity.split(".", 1)[0] != "climate":
+            _fail(f"{path}.popup_entity", "requires a climate entity")
     elif popup is not None:
         _fail(f"{path}.popup", "only valid for a popup action")
+    if action != "popup" and popup_entity is not None:
+        _fail(f"{path}.popup_entity", "only valid for a popup action")
 
     target = instance.get("action_target")
     if action == "navigate":

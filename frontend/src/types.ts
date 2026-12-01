@@ -65,6 +65,7 @@ export interface LayoutInstance {
   action?: CardAction;
   action_target?: string;
   popup?: string;
+  popup_entity?: string;
   x?: number;
   y?: number;
   w?: number;

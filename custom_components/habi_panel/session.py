@@ -470,7 +470,14 @@ class SessionManager:
             return
 
         self._card_configs[entry.entry_id] = {card.id: card for card in configs}
-        entities = sorted({card.entity for card in configs if card.entity})
+        entities = sorted(
+            {
+                entity
+                for card in configs
+                for entity in (card.entity, card.popup_entity)
+                if entity
+            }
+        )
         if entities:
             self._card_unsub[entry.entry_id] = async_track_state_change_event(
                 self.hass,
@@ -513,7 +520,7 @@ class SessionManager:
         configs = [
             card
             for card in self._card_configs.get(entry_id, {}).values()
-            if card.entity == entity_id
+            if card.entity == entity_id or card.popup_entity == entity_id
         ]
         if not configs:
             return
@@ -551,6 +558,11 @@ class SessionManager:
                 f"Unknown card {card_id!r}",
             )
             return
+        control_entity = card.control_entity
+        control_domain = (
+            control_entity.split(".", 1)[0] if control_entity is not None else None
+        )
+
         if action == "set_temperature":
             if card.action != "popup" or card.popup != "heating":
                 connection.send_error(
@@ -559,7 +571,7 @@ class SessionManager:
                     f"Card {card_id!r} does not open a temperature popup",
                 )
                 return
-            if card.entity is None or card.entity_domain != "climate":
+            if control_entity is None or control_domain != "climate":
                 connection.send_error(
                     msg["id"],
                     websocket_api.const.ERR_INVALID_FORMAT,
@@ -578,7 +590,7 @@ class SessionManager:
                 await hass.services.async_call(
                     "climate",
                     "set_temperature",
-                    {"entity_id": card.entity, "temperature": float(value)},
+                    {"entity_id": control_entity, "temperature": float(value)},
                     blocking=True,
                 )
             except HomeAssistantError as err:
@@ -599,6 +611,13 @@ class SessionManager:
                     f"Card {card_id!r} only accepts temperature or power changes",
                 )
                 return
+            if control_entity is None:
+                connection.send_error(
+                    msg["id"],
+                    websocket_api.const.ERR_INVALID_FORMAT,
+                    f"Card {card_id!r} has no control entity",
+                )
+                return
         elif action != card.action:
             connection.send_error(
                 msg["id"],
@@ -607,7 +626,8 @@ class SessionManager:
             )
             return
         service = cards.action_service(action)
-        if service is None or card.entity is None:
+        entity = control_entity if card.action == "popup" else card.entity
+        if service is None or entity is None:
             connection.send_error(
                 msg["id"],
                 websocket_api.const.ERR_INVALID_FORMAT,
@@ -618,7 +638,7 @@ class SessionManager:
             await hass.services.async_call(
                 "homeassistant",
                 service,
-                {"entity_id": card.entity},
+                {"entity_id": entity},
                 blocking=True,
             )
         except HomeAssistantError as err:

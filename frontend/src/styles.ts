@@ -106,6 +106,59 @@ export const EDITOR_CSS = `
 .hp-select:focus, .hp-input:focus { outline: 2px solid var(--hp-accent); outline-offset: 1px; }
 .hp-input[type="number"] { width: 72px; }
 
+.hp-entity-picker { position: relative; }
+.hp-entity-picker .hp-input { width: 100%; }
+.hp-entity-menu {
+  position: absolute;
+  z-index: 40;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  max-height: 260px;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--hp-line);
+  border-radius: 10px;
+  background: var(--hp-panel);
+  box-shadow: 0 16px 36px rgba(0,0,0,.35);
+}
+.hp-entity-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  width: 100%;
+  text-align: left;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--hp-text);
+  font: inherit;
+  cursor: pointer;
+}
+.hp-entity-option:hover, .hp-entity-option.selected { background: var(--hp-raised); }
+.hp-entity-name { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hp-entity-id {
+  grid-column: 1;
+  color: var(--hp-muted);
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hp-entity-meta {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+  color: var(--hp-muted);
+  font-size: 10px;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 110px;
+}
+
 .hp-status {
   display: inline-flex;
   align-items: center;

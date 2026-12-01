@@ -130,46 +130,72 @@ def _light_values(state: Any) -> dict[str, Any]:
     return {"on": on, "value": value}
 
 
-def _heating_values(hass: HomeAssistant, state: Any) -> dict[str, Any]:
-    attributes = state.attributes
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except TypeError, ValueError:
+        return None
+
+
+def _heating_values(hass: HomeAssistant, card: cards.CardConfig) -> dict[str, Any]:
+    state = hass.states.get(card.entity) if card.entity else None
+    if state is None:
+        return {"on": 0, "value": "Unavailable", "enabled": 0}
+
+    control = hass.states.get(card.popup_entity) if card.popup_entity else None
+    if control is None and state.entity_id.startswith("climate."):
+        control = state
+    control_attributes = control.attributes if control is not None else {}
+    unit = _unit(hass, control_attributes or state.attributes)
+
     if state.entity_id.startswith("climate."):
-        unit = _unit(hass, attributes)
-        current = attributes.get("current_temperature")
-        target = attributes.get("temperature")
-        action = attributes.get("hvac_action")
-        active = state.state == "heat" or action in {"heating", "preheating"}
+        current = state.attributes.get("current_temperature")
         value = (
             _temperature(current, unit)
             if current is not None
             else state.state.replace("_", " ").title()
         )
-        if target is not None:
-            target_text = f"Target {_temperature(target, unit)}"
-        elif isinstance(action, str) and action:
-            target_text = action.replace("_", " ").title()
-        else:
-            target_text = state.state.replace("_", " ").title()
-        values: dict[str, Any] = {
-            "on": 1 if active else 0,
-            "value": value,
-            "target": target_text,
-            "enabled": 0 if state.state in UNAVAILABLE or state.state == "off" else 1,
-        }
-        if isinstance(current, (int, float)) and not isinstance(current, bool):
-            values["current"] = round(float(current) * 10)
-        if isinstance(target, (int, float)) and not isinstance(target, bool):
-            values["target_value"] = round(float(target) * 10)
-        return values
+    else:
+        sensor_unit = state.attributes.get("unit_of_measurement")
+        if not isinstance(sensor_unit, str):
+            sensor_unit = ""
+        separator = "" if not sensor_unit or sensor_unit.startswith("°") else " "
+        value = f"{state.state}{separator}{sensor_unit}".strip()
+        current = _number(state.state)
 
-    unit = attributes.get("unit_of_measurement")
-    if not isinstance(unit, str):
-        unit = ""
-    separator = "" if not unit or unit.startswith("°") else " "
-    return {
-        "on": 0,
-        "value": f"{state.state}{separator}{unit}".strip(),
-        "target": "",
+    target = control_attributes.get("temperature")
+    action = control_attributes.get("hvac_action")
+    active = control is not None and (
+        control.state == "heat" or action in {"heating", "preheating"}
+    )
+    enabled = (
+        control is not None
+        and control.state not in UNAVAILABLE
+        and control.state != "off"
+    )
+    if target is not None:
+        target_text = f"Target {_temperature(target, unit)}"
+    elif isinstance(action, str) and action:
+        target_text = action.replace("_", " ").title()
+    elif control is not None:
+        target_text = control.state.replace("_", " ").title()
+    else:
+        target_text = ""
+
+    values: dict[str, Any] = {
+        "on": 1 if active else 0,
+        "value": value,
+        "enabled": 1 if enabled else 0,
     }
+    if target_text:
+        values["target"] = target_text
+    if isinstance(current, (int, float)) and not isinstance(current, bool):
+        values["current"] = round(float(current) * 10)
+    if isinstance(target, (int, float)) and not isinstance(target, bool):
+        values["target_value"] = round(float(target) * 10)
+    return values
 
 
 def _cover_values(state: Any) -> dict[str, Any]:
@@ -202,7 +228,7 @@ def card_values(hass: HomeAssistant, card: cards.CardConfig) -> dict[str, Any]:
     if card.component == "main_light_card":
         return _light_values(state)
     if card.component == "heating_card":
-        return _heating_values(hass, state)
+        return _heating_values(hass, card)
     if card.component == "blinds_card":
         return _cover_values(state)
     return {"on": 1 if state.state in ACTIVE_STATES else 0, "value": state.state}

@@ -1,3 +1,5 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+
 import {
   CARD_CONTROL_DOMAINS,
   CARD_ENTITY_DOMAINS,
@@ -188,7 +190,10 @@ export function Inspector({
   const entityOptions = entities.filter((item) =>
     entityDomains.includes(item.domain),
   );
+  const climateOptions = entities.filter((item) => item.domain === "climate");
   const domain = entityDomain(instance.entity);
+  const controlDomain =
+    entityDomain(instance.popup_entity) ?? domain;
   const canControl = Boolean(domain && CARD_CONTROL_DOMAINS.has(domain));
   const action = instance.action ?? "none";
   const subtitleMode =
@@ -209,9 +214,7 @@ export function Inspector({
     );
     const currentAction = instance.action ?? "none";
     const keepPopup =
-      currentAction === "popup" &&
-      component?.name === "heating_card" &&
-      nextDomain === "climate";
+      currentAction === "popup" && component?.name === "heating_card";
     const keepAction =
       currentAction === "navigate" ||
       currentAction === "none" ||
@@ -222,6 +225,7 @@ export function Inspector({
       action: keepAction ? currentAction : "none",
       action_target: keepAction ? instance.action_target : undefined,
       popup: keepAction ? instance.popup : undefined,
+      popup_entity: keepAction ? instance.popup_entity : undefined,
     });
   };
 
@@ -276,19 +280,15 @@ export function Inspector({
             <h3 style={{ marginTop: 0 }}>Card content</h3>
             <div className="hp-field">
               <label htmlFor="hp-card-entity">Entity</label>
-              <select
-                id="hp-card-entity"
-                className="hp-select"
-                value={instance.entity ?? ""}
-                onChange={(event) => setEntity(event.target.value)}
-              >
-                <option value="">No entity (demo bindings)</option>
-                {entityOptions.map((item) => (
-                  <option value={item.entity_id} key={item.entity_id}>
-                    {item.name} ({item.entity_id})
-                  </option>
-                ))}
-              </select>
+              <EntityPicker
+                entities={entityOptions}
+                value={instance.entity}
+                onChange={setEntity}
+                allowEmpty
+                emptyLabel="No entity (demo bindings)"
+                placeholder="Search entities…"
+                ariaLabel="Card entity"
+              />
               {entity ? (
                 <div className="hp-hint">
                   {entity.state}
@@ -377,6 +377,8 @@ export function Inspector({
                       next === "popup"
                         ? (instance.popup ?? "heating")
                         : undefined,
+                    popup_entity:
+                      next === "popup" ? instance.popup_entity : undefined,
                   });
                 }}
               >
@@ -393,32 +395,55 @@ export function Inspector({
                 <option value="navigate">Navigate to screen</option>
                 <option
                   value="popup"
-                  disabled={component.name !== "heating_card" || domain !== "climate"}
+                  disabled={component.name !== "heating_card"}
                 >
                   Open heating controls
                 </option>
               </select>
             </div>
             {action === "popup" ? (
-              <div className="hp-field" style={{ marginTop: 8 }}>
-                <label htmlFor="hp-card-popup">Popup</label>
-                <select
-                  id="hp-card-popup"
-                  className="hp-select"
-                  value={instance.popup ?? "heating"}
-                  onChange={(event) =>
-                    onCardChange(instance.key, {
-                      popup: event.target.value,
-                    })
-                  }
-                >
-                  <option value="heating">Heating controls</option>
-                </select>
-                <div className="hp-hint">
-                  Opens the temperature overlay over this screen. The dial and
-                  power button apply to this entity.
+              <>
+                <div className="hp-field" style={{ marginTop: 8 }}>
+                  <label htmlFor="hp-card-popup">Popup</label>
+                  <select
+                    id="hp-card-popup"
+                    className="hp-select"
+                    value={instance.popup ?? "heating"}
+                    onChange={(event) =>
+                      onCardChange(instance.key, {
+                        popup: event.target.value,
+                      })
+                    }
+                  >
+                    <option value="heating">Heating controls</option>
+                  </select>
                 </div>
-              </div>
+                <div className="hp-field" style={{ marginTop: 8 }}>
+                  <label htmlFor="hp-card-popup-entity">Control entity</label>
+                  <EntityPicker
+                    entities={climateOptions}
+                    value={instance.popup_entity}
+                    onChange={(entityId) =>
+                      onCardChange(instance.key, {
+                        popup_entity: entityId || undefined,
+                      })
+                    }
+                    allowEmpty
+                    emptyLabel={
+                      domain === "climate"
+                        ? "Use the card entity"
+                        : "Choose a climate entity"
+                    }
+                    placeholder="Search climate entities…"
+                    ariaLabel="Popup control entity"
+                  />
+                  <div className="hp-hint">
+                    {controlDomain === "climate"
+                      ? "The card shows live values; the popup sends temperature and power changes to this climate entity."
+                      : "This card is showing a non-climate entity, so choose the climate entity the popup should control."}
+                  </div>
+                </div>
+              </>
             ) : null}
             {action === "navigate" ? (
               <div className="hp-field" style={{ marginTop: 8 }}>
@@ -541,6 +566,128 @@ export function Inspector({
         </div>
       )}
     </aside>
+  );
+}
+
+function EntityPicker({
+  entities,
+  value,
+  onChange,
+  placeholder,
+  allowEmpty = false,
+  emptyLabel = "None",
+  ariaLabel,
+}: {
+  entities: EntityInfo[];
+  value?: string;
+  onChange: (entityId: string) => void;
+  placeholder: string;
+  allowEmpty?: boolean;
+  emptyLabel?: string;
+  ariaLabel: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const box = useRef<HTMLDivElement>(null);
+  const selected = entities.find((entity) => entity.entity_id === value);
+  const matches = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return entities
+      .filter(
+        (entity) =>
+          !needle ||
+          entity.name.toLowerCase().includes(needle) ||
+          entity.entity_id.includes(needle) ||
+          (entity.area_name ?? "").toLowerCase().includes(needle),
+      )
+      .slice(0, 80);
+  }, [entities, query]);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const close = (event: PointerEvent) => {
+      if (box.current && !box.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [open]);
+
+  const display = open
+    ? query
+    : selected
+      ? `${selected.name} (${selected.entity_id})`
+      : "";
+
+  return (
+    <div className="hp-entity-picker" ref={box}>
+      <input
+        className="hp-input"
+        aria-label={ariaLabel}
+        placeholder={placeholder}
+        value={display}
+        onPointerDown={() => {
+          setQuery("");
+          setOpen(true);
+        }}
+        onFocus={() => {
+          setQuery("");
+          setOpen(true);
+        }}
+        onBlur={() => setOpen(false)}
+        onChange={(event) => {
+          setQuery(event.target.value);
+          setOpen(true);
+        }}
+      />
+      {open ? (
+        <div className="hp-entity-menu" role="listbox">
+          {allowEmpty ? (
+            <button
+              type="button"
+              className={`hp-entity-option ${value ? "" : "selected"}`}
+              onMouseDown={(event) => {
+                event.preventDefault();
+                onChange("");
+                setOpen(false);
+              }}
+            >
+              <span className="hp-entity-name">{emptyLabel}</span>
+            </button>
+          ) : null}
+          {matches.length === 0 ? (
+            <div className="hp-hint" style={{ padding: "8px 10px" }}>
+              No matches
+            </div>
+          ) : (
+            matches.map((entity) => (
+              <button
+                type="button"
+                className={`hp-entity-option ${
+                  entity.entity_id === value ? "selected" : ""
+                }`}
+                key={entity.entity_id}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  onChange(entity.entity_id);
+                  setOpen(false);
+                }}
+              >
+                <span className="hp-entity-name">{entity.name}</span>
+                <span className="hp-entity-id">{entity.entity_id}</span>
+                <span className="hp-entity-meta">
+                  {entity.area_name ? `${entity.area_name} · ` : ""}
+                  {entity.state}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

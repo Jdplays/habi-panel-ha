@@ -495,6 +495,9 @@ export function stripDraft(instance: LayoutInstance): LayoutInstance {
   if (instance.popup !== undefined) {
     clean.popup = instance.popup;
   }
+  if (instance.popup_entity !== undefined) {
+    clean.popup_entity = instance.popup_entity;
+  }
   if (instance.bindings && Object.keys(instance.bindings).length > 0) {
     clean.bindings = { ...instance.bindings };
   }
@@ -682,7 +685,8 @@ export function validateDraft(
         instance.subtitle !== undefined ||
         instance.action !== undefined ||
         instance.action_target !== undefined ||
-        instance.popup !== undefined;
+        instance.popup !== undefined ||
+        instance.popup_entity !== undefined;
       if (hasCard) {
         if (!componentSupportsEntity(component.name)) {
           errors.push(`${component.name} does not support card data.`);
@@ -736,11 +740,23 @@ export function validateDraft(
           if (instance.popup !== "heating") {
             errors.push(`${component.name} has an invalid popup.`);
           }
-          if (domain !== "climate") {
-            errors.push(`${component.name} needs a climate entity for the popup.`);
-          }
           if (instance.action_target !== undefined) {
             errors.push(`${component.name} has an action target with a popup.`);
+          }
+          if (
+            instance.popup_entity !== undefined &&
+            (!/^[a-z][a-z0-9_]*\.[a-z0-9_]+$/.test(instance.popup_entity) ||
+              entityDomain(instance.popup_entity) !== "climate")
+          ) {
+            errors.push(`${component.name} needs a climate control entity.`);
+          }
+          const controlDomain = instance.popup_entity
+            ? entityDomain(instance.popup_entity)
+            : domain;
+          if (controlDomain !== "climate") {
+            errors.push(
+              `${component.name} needs a climate entity for the popup.`,
+            );
           }
         } else if (action !== "none") {
           if (!instance.entity) {
@@ -753,6 +769,11 @@ export function validateDraft(
         }
         if (action !== "popup" && instance.popup !== undefined) {
           errors.push(`${component.name} has a popup without a popup action.`);
+        }
+        if (action !== "popup" && instance.popup_entity !== undefined) {
+          errors.push(
+            `${component.name} has a control entity without a popup action.`,
+          );
         }
       }
 

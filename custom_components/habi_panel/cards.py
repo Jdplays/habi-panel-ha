@@ -50,6 +50,7 @@ class CardConfig:
     action: str
     action_target: str | None
     popup: str | None
+    popup_entity: str | None
 
     @property
     def entity_domain(self) -> str | None:
@@ -57,6 +58,11 @@ class CardConfig:
         if self.entity is None:
             return None
         return self.entity.split(".", 1)[0]
+
+    @property
+    def control_entity(self) -> str | None:
+        """The entity a popup action operates (falls back to the card)."""
+        return self.popup_entity or self.entity
 
 
 def card_supports_entity(component: str) -> bool:
@@ -132,6 +138,11 @@ def collect_cards(document: dict[str, Any] | None) -> list[CardConfig]:
                     popup=(
                         instance.get("popup")
                         if isinstance(instance.get("popup"), str)
+                        else None
+                    ),
+                    popup_entity=(
+                        instance.get("popup_entity")
+                        if isinstance(instance.get("popup_entity"), str)
                         else None
                     ),
                 )
