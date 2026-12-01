@@ -18,8 +18,11 @@ import { Palette } from "./components/Palette";
 import {
   blankScreens,
   chromeMetrics,
+  chromeTabLabel,
+  chromeVisible,
   clamp,
   createBlankScreen,
+  defaultChrome,
   findFreeSpot,
   fromDocument,
   instanceRect,
@@ -34,6 +37,8 @@ import {
 } from "./model";
 import type {
   AreaRegistryEntry,
+  ChromeConfig,
+  ChromeSlot,
   DeviceRegistryEntry,
   DraftInstance,
   DraftScreen,
@@ -46,6 +51,7 @@ import type {
   PanelInfo,
   Rect,
   Registry,
+  ScreenChrome,
 } from "./types";
 
 const DOMAIN = "habi_panel";
@@ -72,8 +78,10 @@ export function App({ hass }: { hass?: Hass }) {
   const [entryId, setEntryId] = useState<string | null>(null);
   const [status, setStatus] = useState<LayoutState | null>(null);
   const [screens, setScreens] = useState<DraftScreen[]>([]);
+  const [chrome, setChrome] = useState<ChromeConfig>(() => defaultChrome());
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedChrome, setSelectedChrome] = useState<ChromeSlot | null>(null);
   const [saved, setSaved] = useState<LayoutDocument | null>(null);
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -176,6 +184,10 @@ export function App({ hass }: { hass?: Hass }) {
   }, [deviceRegistry, panel?.device_id]);
   const activeScreen =
     screens.find((screen) => screen.key === activeKey) ?? screens[0] ?? null;
+  const visibleChrome = useMemo(
+    () => chromeVisible(chrome, activeScreen),
+    [chrome, activeScreen],
+  );
   const selectedInstance =
     activeScreen?.instances.find((instance) => instance.key === selectedKey) ??
     null;
@@ -194,20 +206,23 @@ export function App({ hass }: { hass?: Hass }) {
       status.registry_version !== registry.registry_version,
   );
 
-  const loadPanel = useCallback(async (target: string, reg: Registry) => {
+  const loadPanel = useCallback(async (target: string) => {
     const client = hassRef.current;
     if (!client) {
       return;
     }
     const data = await fetchLayout(client, target);
-    const nextScreens = data.layout
-      ? fromDocument(data.layout, reg)
-      : blankScreens(reg);
+    const emptyScreens = blankScreens();
+    const parsed = data.layout
+      ? fromDocument(data.layout)
+      : { screens: emptyScreens, chrome: defaultChrome(emptyScreens) };
     setSaved(data.layout);
     setStatus(pickState(data));
-    setScreens(nextScreens);
-    setActiveKey(nextScreens[0]?.key ?? null);
+    setScreens(parsed.screens);
+    setChrome(parsed.chrome);
+    setActiveKey(parsed.screens[0]?.key ?? null);
     setSelectedKey(null);
+    setSelectedChrome(null);
     setDirty(false);
   }, []);
 
@@ -270,7 +285,7 @@ export function App({ hass }: { hass?: Hass }) {
         entryRef.current = target;
         setEntryId(target);
         if (target) {
-          await loadPanel(target, registryResult);
+          await loadPanel(target);
         } else {
           setScreens([]);
           setActiveKey(null);
@@ -303,7 +318,7 @@ export function App({ hass }: { hass?: Hass }) {
       if (dirtyRef.current) {
         void refreshStatus(changed);
       } else if (registryRef.current) {
-        void loadPanel(changed, registryRef.current);
+        void loadPanel(changed);
       }
     })
       .then((cleanup) => {
@@ -338,6 +353,46 @@ export function App({ hass }: { hass?: Hass }) {
     },
     [activeScreen?.key],
   );
+
+  const selectInstance = useCallback((key: string | null) => {
+    setSelectedKey(key);
+    setSelectedChrome(null);
+  }, []);
+
+  const selectChrome = useCallback((slot: ChromeSlot | null) => {
+    setSelectedChrome(slot);
+    setSelectedKey(null);
+  }, []);
+
+  const updateChrome = useCallback((next: ChromeConfig) => {
+    setChrome(next);
+    setDirty(true);
+  }, []);
+
+  const updateScreenChrome = useCallback((key: string, patch: ScreenChrome) => {
+    setScreens((current) =>
+      current.map((screen) => {
+        if (screen.key !== key) {
+          return screen;
+        }
+        const next: ScreenChrome = { ...screen.chrome, ...patch };
+        if (next.header === undefined) {
+          delete next.header;
+        }
+        if (next.footer === undefined) {
+          delete next.footer;
+        }
+        const clean: DraftScreen = { ...screen };
+        if (next.header === undefined && next.footer === undefined) {
+          delete clean.chrome;
+        } else {
+          clean.chrome = next;
+        }
+        return clean;
+      }),
+    );
+    setDirty(true);
+  }, []);
 
   const updateInstance = useCallback(
     (key: string, rect: Rect) => {
@@ -397,7 +452,7 @@ export function App({ hass }: { hass?: Hass }) {
       const rect =
         atX !== undefined && atY !== undefined
           ? { x: atX, y: atY, ...size }
-          : findFreeSpot(component, activeScreen.instances, registry);
+          : findFreeSpot(component, activeScreen.instances, registry, visibleChrome);
       const instance = makeInstance(component, registry, rect);
       mutateActive((screen) => ({
         ...screen,
@@ -405,14 +460,18 @@ export function App({ hass }: { hass?: Hass }) {
       }));
       setSelectedKey(instance.key);
     },
-    [registry, activeScreen, mutateActive],
+    [registry, activeScreen, mutateActive, visibleChrome],
   );
 
   const addPreset = useCallback(() => {
     if (!registry || !activeScreen) {
       return;
     }
-    const additions = presetFor(registry, activeScreen.instances);
+    const additions = presetFor(
+      registry,
+      activeScreen.instances,
+      visibleChrome,
+    );
     if (additions.length === 0) {
       setNotice({
         kind: "warn",
@@ -428,7 +487,7 @@ export function App({ hass }: { hass?: Hass }) {
       kind: "ok",
       text: `Added ${additions.length} home card${additions.length === 1 ? "" : "s"}.`,
     });
-  }, [registry, activeScreen, mutateActive]);
+  }, [registry, activeScreen, mutateActive, visibleChrome]);
 
   const deleteInstance = useCallback(
     (key: string) => {
@@ -452,14 +511,14 @@ export function App({ hass }: { hass?: Hass }) {
       if (!original || original.pinned) {
         return;
       }
-      const chrome = chromeMetrics(registry);
+      const metrics = chromeMetrics(registry, visibleChrome);
       const rect = instanceRect(original);
-      const bottom = registry.limits.panel_height - chrome.bottom;
+      const bottom = registry.limits.panel_height - metrics.bottom;
       const copy: DraftInstance = {
         ...original,
         key: uid("instance"),
         x: clamp(rect.x + 16, 0, registry.limits.panel_width - rect.w),
-        y: clamp(rect.y + 16, chrome.top, bottom - rect.h),
+        y: clamp(rect.y + 16, metrics.top, bottom - rect.h),
         bindings: { ...(original.bindings ?? {}) },
       };
       mutateActive((screen) => ({
@@ -467,8 +526,9 @@ export function App({ hass }: { hass?: Hass }) {
         instances: [...screen.instances, copy],
       }));
       setSelectedKey(copy.key);
+      setSelectedChrome(null);
     },
-    [registry, activeScreen, mutateActive],
+    [registry, activeScreen, mutateActive, visibleChrome],
   );
 
   const nudge = useCallback(
@@ -482,37 +542,65 @@ export function App({ hass }: { hass?: Hass }) {
       if (!instance || instance.pinned) {
         return;
       }
-      const chrome = chromeMetrics(registry);
+      const metrics = chromeMetrics(registry, visibleChrome);
       const rect = instanceRect(instance);
-      const bottom = registry.limits.panel_height - chrome.bottom;
+      const bottom = registry.limits.panel_height - metrics.bottom;
       updateInstance(selectedKey, {
         ...rect,
         x: clamp(rect.x + dx, 0, registry.limits.panel_width - rect.w),
-        y: clamp(rect.y + dy, chrome.top, bottom - rect.h),
+        y: clamp(rect.y + dy, metrics.top, bottom - rect.h),
       });
     },
-    [registry, activeScreen, selectedKey, updateInstance],
+    [registry, activeScreen, selectedKey, updateInstance, visibleChrome],
   );
 
   const addScreen = useCallback(() => {
     if (!registry || screens.length >= registry.limits.max_screens) {
       return;
     }
-    const screen = createBlankScreen(registry, nextScreenId(screens));
+    const screen = createBlankScreen(nextScreenId(screens));
     setScreens((current) => [...current, screen]);
+    if (
+      chrome.footer.enabled &&
+      chrome.footer.tabs.length < registry.limits.max_chrome_tabs
+    ) {
+      updateChrome({
+        ...chrome,
+        footer: {
+          ...chrome.footer,
+          tabs: [
+            ...chrome.footer.tabs,
+            { label: chromeTabLabel(screen.id), target: screen.id },
+          ],
+        },
+      });
+    }
     setActiveKey(screen.key);
     setSelectedKey(null);
+    setSelectedChrome(null);
     setDirty(true);
-  }, [registry, screens]);
+  }, [registry, screens, chrome, updateChrome]);
 
   const renameScreen = useCallback(
     (key: string, id: string) => {
+      const previous = screens.find((screen) => screen.key === key)?.id;
       setScreens((current) =>
         current.map((screen) => (screen.key === key ? { ...screen, id } : screen)),
       );
+      if (previous && id && previous !== id) {
+        updateChrome({
+          ...chrome,
+          footer: {
+            ...chrome.footer,
+            tabs: chrome.footer.tabs.map((tab) =>
+              tab.target === previous ? { ...tab, target: id } : tab,
+            ),
+          },
+        });
+      }
       setDirty(true);
     },
-    [],
+    [screens, chrome, updateChrome],
   );
 
   const deleteScreen = useCallback(
@@ -524,16 +612,29 @@ export function App({ hass }: { hass?: Hass }) {
         return;
       }
       const index = screens.findIndex((screen) => screen.key === key);
+      const removed = screens[index];
       const remaining = screens.filter((screen) => screen.key !== key);
       setScreens(remaining);
+      if (removed) {
+        updateChrome({
+          ...chrome,
+          footer: {
+            ...chrome.footer,
+            tabs: chrome.footer.tabs.filter(
+              (tab) => tab.target !== removed.id,
+            ),
+          },
+        });
+      }
       if (activeKey === key) {
         const next = remaining[Math.max(0, index - 1)];
         setActiveKey(next?.key ?? null);
         setSelectedKey(null);
+        setSelectedChrome(null);
       }
       setDirty(true);
     },
-    [screens, activeKey],
+    [screens, activeKey, chrome, updateChrome],
   );
 
   const duplicateScreen = useCallback(
@@ -553,6 +654,7 @@ export function App({ hass }: { hass?: Hass }) {
           key: uid("instance"),
           bindings: { ...(instance.bindings ?? {}) },
         })),
+        ...(source.chrome ? { chrome: { ...source.chrome } } : {}),
       };
       const index = screens.findIndex((screen) => screen.key === key);
       setScreens((current) => [
@@ -562,6 +664,7 @@ export function App({ hass }: { hass?: Hass }) {
       ]);
       setActiveKey(copy.key);
       setSelectedKey(null);
+      setSelectedChrome(null);
       setDirty(true);
     },
     [registry, screens],
@@ -581,7 +684,7 @@ export function App({ hass }: { hass?: Hass }) {
       });
       return;
     }
-    const errors = validateDraft(screens, registry);
+    const errors = validateDraft(screens, registry, chrome);
     if (errors.length > 0) {
       setNotice({ kind: "error", text: errors[0] });
       return;
@@ -589,7 +692,7 @@ export function App({ hass }: { hass?: Hass }) {
     setSaving(true);
     setNotice(null);
     try {
-      const document = toDocument(screens, registry, saved, panel.device_id);
+      const document = toDocument(screens, saved, panel.device_id, chrome);
       const result = await saveLayout(client, entryId, document);
       setSaved(result.layout);
       setDirty(false);
@@ -621,6 +724,7 @@ export function App({ hass }: { hass?: Hass }) {
     registryMismatch,
     screens,
     saved,
+    chrome,
   ]);
 
   const reset = useCallback(async () => {
@@ -639,10 +743,12 @@ export function App({ hass }: { hass?: Hass }) {
     setNotice(null);
     try {
       const result = await resetLayout(client, entryId);
-      const fresh = blankScreens(registry);
+      const fresh = blankScreens();
       setScreens(fresh);
+      setChrome(defaultChrome(fresh));
       setActiveKey(fresh[0]?.key ?? null);
       setSelectedKey(null);
+      setSelectedChrome(null);
       setSaved(null);
       setDirty(false);
       const data = await fetchLayout(client, entryId);
@@ -680,7 +786,7 @@ export function App({ hass }: { hass?: Hass }) {
       setLoading(true);
       setNotice(null);
       try {
-        await loadPanel(next, registry);
+        await loadPanel(next);
       } catch (error) {
         setNotice({ kind: "error", text: errorMessage(error) });
       } finally {
@@ -706,6 +812,7 @@ export function App({ hass }: { hass?: Hass }) {
       }
       if (event.key === "Escape") {
         setSelectedKey(null);
+        setSelectedChrome(null);
         return;
       }
       if (!selectedKey) {
@@ -891,6 +998,10 @@ export function App({ hass }: { hass?: Hass }) {
         <div className="hp-workspace">
           <Palette
             registry={registry}
+            chrome={chrome}
+            selectedChrome={selectedChrome}
+            onChromeChange={updateChrome}
+            onSelectChrome={selectChrome}
             onAdd={(name) => addComponent(name)}
             onPreset={addPreset}
             disabled={saving}
@@ -907,6 +1018,7 @@ export function App({ hass }: { hass?: Hass }) {
                   onClick={() => {
                     setActiveKey(screen.key);
                     setSelectedKey(null);
+                    setSelectedChrome(null);
                   }}
                 >
                   {screen.id}
@@ -925,14 +1037,18 @@ export function App({ hass }: { hass?: Hass }) {
 
             <Canvas
               registry={registry}
+              chrome={chrome}
+              screenChrome={activeScreen.chrome}
               instances={activeScreen.instances}
               entities={entities}
               panelAreaId={panelAreaId}
               selectedKey={selectedKey}
+              selectedChrome={selectedChrome}
               overlapKeys={overlapKeys}
               zoom={zoom}
               showGrid={showGrid}
-              onSelect={setSelectedKey}
+              onSelect={selectInstance}
+              onSelectChrome={selectChrome}
               onUpdate={updateInstance}
               onAdd={addComponent}
               onDuplicate={duplicateInstance}
@@ -944,6 +1060,8 @@ export function App({ hass }: { hass?: Hass }) {
             screen={activeScreen}
             instance={selectedInstance}
             component={selectedComponent}
+            chrome={chrome}
+            selectedChrome={selectedChrome}
             screens={screens}
             entities={entities}
             panelAreaId={panelAreaId}
@@ -951,6 +1069,9 @@ export function App({ hass }: { hass?: Hass }) {
             onUpdate={updateInstance}
             onCardChange={updateCard}
             onBinding={updateBinding}
+            onChromeChange={updateChrome}
+            onScreenChromeChange={updateScreenChrome}
+            onSelectChrome={selectChrome}
             onDelete={deleteInstance}
             onDuplicate={duplicateInstance}
             onRenameScreen={renameScreen}

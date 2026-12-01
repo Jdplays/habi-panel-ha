@@ -32,6 +32,9 @@ export interface Limits {
   max_instances: number;
   max_bytes: number;
   max_screen_id: number;
+  max_chrome_tabs: number;
+  max_chrome_tab_label: number;
+  max_chrome_title: number;
 }
 
 export interface Registry {
@@ -65,15 +68,43 @@ export interface LayoutInstance {
   bindings?: Record<string, string>;
 }
 
+export interface ChromeTab {
+  label: string;
+  target: string;
+}
+
+export interface ChromeHeader {
+  enabled: boolean;
+  title: string;
+}
+
+export interface ChromeFooter {
+  enabled: boolean;
+  tabs: ChromeTab[];
+}
+
+export interface ChromeConfig {
+  header: ChromeHeader;
+  footer: ChromeFooter;
+}
+
+/** Per-screen removals; an omitted flag means “use the global setting”. */
+export interface ScreenChrome {
+  header?: boolean;
+  footer?: boolean;
+}
+
 export interface LayoutScreen {
   id: string;
   instances: LayoutInstance[];
+  chrome?: ScreenChrome;
 }
 
 export interface LayoutDocument {
   schema_version: number;
   revision: number;
   device: string;
+  chrome?: ChromeConfig;
   screens: LayoutScreen[];
 }
 
@@ -109,7 +140,10 @@ export interface DraftScreen {
   key: string;
   id: string;
   instances: DraftInstance[];
+  chrome?: ScreenChrome;
 }
+
+export type ChromeSlot = "header" | "footer";
 
 export interface Rect {
   x: number;

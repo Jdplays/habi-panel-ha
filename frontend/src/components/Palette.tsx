@@ -1,16 +1,34 @@
 import { useMemo, useState } from "react";
 
 import { componentMap, sizeOf } from "../model";
-import type { ComponentInfo, Registry } from "../types";
+import type {
+  ChromeConfig,
+  ChromeSlot,
+  ComponentInfo,
+  Registry,
+} from "../types";
 
 interface PaletteProps {
   registry: Registry;
+  chrome: ChromeConfig;
+  selectedChrome: ChromeSlot | null;
+  onChromeChange: (chrome: ChromeConfig) => void;
+  onSelectChrome: (slot: ChromeSlot | null) => void;
   onAdd: (name: string) => void;
   onPreset: () => void;
   disabled: boolean;
 }
 
-export function Palette({ registry, onAdd, onPreset, disabled }: PaletteProps) {
+export function Palette({
+  registry,
+  chrome,
+  selectedChrome,
+  onChromeChange,
+  onSelectChrome,
+  onAdd,
+  onPreset,
+  disabled,
+}: PaletteProps) {
   const [query, setQuery] = useState("");
   const components = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -62,6 +80,67 @@ export function Palette({ registry, onAdd, onPreset, disabled }: PaletteProps) {
               />
             ))
           )}
+        </div>
+      </div>
+      <div className="hp-card">
+        <h3>Chrome</h3>
+        <div
+          className={`hp-chrome-row ${
+            selectedChrome === "header" ? "selected" : ""
+          }`}
+        >
+          <label>
+            <input
+              type="checkbox"
+              checked={chrome.header.enabled}
+              disabled={disabled}
+              onChange={(event) =>
+                onChromeChange({
+                  ...chrome,
+                  header: { ...chrome.header, enabled: event.target.checked },
+                })
+              }
+            />
+            Header
+          </label>
+          <button
+            className="hp-button small ghost"
+            onClick={() => onSelectChrome("header")}
+            disabled={disabled || !chrome.header.enabled}
+          >
+            Edit
+          </button>
+        </div>
+        <div
+          className={`hp-chrome-row ${
+            selectedChrome === "footer" ? "selected" : ""
+          }`}
+        >
+          <label>
+            <input
+              type="checkbox"
+              checked={chrome.footer.enabled}
+              disabled={disabled}
+              onChange={(event) =>
+                onChromeChange({
+                  ...chrome,
+                  footer: { ...chrome.footer, enabled: event.target.checked },
+                })
+              }
+            />
+            Footer
+          </label>
+          <button
+            className="hp-button small ghost"
+            onClick={() => onSelectChrome("footer")}
+            disabled={disabled || !chrome.footer.enabled}
+          >
+            Edit
+          </button>
+        </div>
+        <div className="hp-hint" style={{ marginTop: 8 }}>
+          Shared by every screen. Use Screen settings to remove the chrome from
+          one screen.
         </div>
       </div>
       {hasPreset ? (

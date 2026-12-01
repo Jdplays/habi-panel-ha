@@ -244,6 +244,98 @@ def test_rejects_oversized_document() -> None:
         layout.validate_document(_document(screens=screens), _registry(), DEVICE_ID)
 
 
+def test_accepts_global_chrome_and_screen_overrides() -> None:
+    document = _document(
+        chrome={
+            "header": {"enabled": True, "title": "Kitchen"},
+            "footer": {
+                "enabled": True,
+                "tabs": [{"label": "Home", "target": "home"}],
+            },
+        },
+        screens=[
+            {
+                "id": "home",
+                "chrome": {"header": False},
+                "instances": [_card()],
+            }
+        ],
+    )
+    layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_accepts_empty_chrome_and_hidden_screen_chrome() -> None:
+    document = _document(
+        chrome={
+            "header": {"enabled": False},
+            "footer": {"enabled": False, "tabs": []},
+        },
+        screens=[
+            {
+                "id": "home",
+                "chrome": {"header": False, "footer": False},
+                "instances": [],
+            }
+        ],
+    )
+    layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+@pytest.mark.parametrize(
+    ("chrome", "message"),
+    [
+        ({"header": {"enabled": "yes"}}, "expected a boolean"),
+        ({"header": {"title": "x" * (const.MAX_CARD_TEXT + 1)}}, "longer than"),
+        ({"footer": {"enabled": 1}}, "expected a boolean"),
+        ({"footer": {"tabs": "home"}}, "expected a list"),
+        (
+            {"footer": {"tabs": [{"label": "Home"}]}},
+            "expected a non-empty string",
+        ),
+        (
+            {"footer": {"tabs": [{"label": "Home", "target": "missing"}]}},
+            "unknown screen",
+        ),
+        (
+            {
+                "footer": {
+                    "tabs": [
+                        {"label": f"Tab {index}", "target": "home"}
+                        for index in range(const.MAX_CHROME_TABS + 1)
+                    ]
+                }
+            },
+            "more than",
+        ),
+        ({"header": {"other": True}}, "unknown keys"),
+    ],
+)
+def test_rejects_bad_chrome(chrome: dict[str, object], message: str) -> None:
+    with pytest.raises(layout.LayoutError, match=message):
+        layout.validate_document(_document(chrome=chrome), _registry(), DEVICE_ID)
+
+
+def test_rejects_screen_chrome_that_is_not_an_object() -> None:
+    document = _document(screens=[{"id": "home", "chrome": "on", "instances": []}])
+    with pytest.raises(layout.LayoutError, match="expected an object"):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+@pytest.mark.parametrize("chrome", [{"header": "on"}, {"footer": 1}])
+def test_rejects_bad_screen_chrome_flags(chrome: dict[str, object]) -> None:
+    document = _document(screens=[{"id": "home", "chrome": chrome, "instances": []}])
+    with pytest.raises(layout.LayoutError, match="expected a boolean"):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_rejects_unknown_screen_chrome_key() -> None:
+    document = _document(
+        screens=[{"id": "home", "chrome": {"sidebar": True}, "instances": []}]
+    )
+    with pytest.raises(layout.LayoutError, match="unknown keys"):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
 def test_bootstrap_checksum_covers_the_layout_bytes() -> None:
     document = _document()
     text = layout.encode_bootstrap(document)

@@ -257,16 +257,25 @@ export const EDITOR_CSS = `
   left: 0;
   width: 720px;
   display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 0 24px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 7px;
+  padding: 12px 24px;
   color: var(--hp-muted);
   background: linear-gradient(180deg, #202a24, #1b241f);
   border-color: rgba(255,255,255,.06);
   overflow: hidden;
+  cursor: pointer;
+}
+.hp-pinned:hover { background: linear-gradient(180deg, #243128, #1e2822); }
+.hp-pinned.selected {
+  outline: 2px solid var(--hp-accent);
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 1px rgba(136,166,137,.35);
 }
 .hp-pinned.top { top: 0; border-bottom: 1px solid rgba(255,255,255,.08); }
 .hp-pinned.bottom { bottom: 0; border-top: 1px solid rgba(255,255,255,.08); }
+.hp-pinned-head { display: flex; align-items: center; gap: 10px; }
 .hp-pinned ha-icon { --mdc-icon-size: 22px; color: var(--hp-accent); }
 .hp-pinned-name { font-weight: 600; color: var(--hp-secondary); }
 .hp-locked {
@@ -277,6 +286,57 @@ export const EDITOR_CSS = `
   border: 1px solid var(--hp-line);
   border-radius: 999px;
   padding: 2px 7px;
+}
+.hp-pinned-preview {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  color: var(--hp-secondary);
+  font-size: 12px;
+}
+.hp-pinned-preview strong { font-size: 16px; color: var(--hp-text); }
+.hp-pinned-meta { color: var(--hp-muted); font-size: 11px; }
+.hp-pinned-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.hp-chrome-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: rgba(255,255,255,.06);
+  border: 1px solid rgba(255,255,255,.08);
+  color: var(--hp-text);
+  font-size: 11px;
+}
+.hp-chrome-chip small { color: var(--hp-muted); font-size: 9px; }
+.hp-chrome-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+}
+.hp-chrome-row.selected {
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: var(--hp-raised);
+}
+.hp-chrome-row label, .hp-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--hp-secondary);
+}
+.hp-check { margin-top: 8px; }
+.hp-chrome-row input[type="checkbox"], .hp-check input[type="checkbox"] {
+  accent-color: var(--hp-accent);
+}
+.hp-tab-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto;
+  gap: 6px;
+  margin-bottom: 6px;
 }
 
 .hp-instance {

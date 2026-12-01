@@ -3,17 +3,21 @@ import type { DragEvent, PointerEvent as ReactPointerEvent } from "react";
 
 import {
   chromeMetrics,
+  chromeVisible,
   clamp,
   componentMap,
   instanceRect,
   snap,
 } from "../model";
 import type {
+  ChromeConfig,
+  ChromeSlot,
   ComponentInfo,
   DraftInstance,
   EntityInfo,
   Rect,
   Registry,
+  ScreenChrome,
 } from "../types";
 
 type Handle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
@@ -30,14 +34,18 @@ interface DragState {
 
 interface CanvasProps {
   registry: Registry;
+  chrome: ChromeConfig;
+  screenChrome?: ScreenChrome;
   instances: DraftInstance[];
   entities: EntityInfo[];
   panelAreaId: string | null;
   selectedKey: string | null;
+  selectedChrome: ChromeSlot | null;
   overlapKeys: Set<string>;
   zoom: number;
   showGrid: boolean;
   onSelect: (key: string | null) => void;
+  onSelectChrome: (slot: ChromeSlot | null) => void;
   onUpdate: (key: string, rect: Rect) => void;
   onAdd: (component: string, x: number, y: number) => void;
   onDuplicate: (key: string) => void;
@@ -96,14 +104,18 @@ function resizeRect(
 
 export function Canvas({
   registry,
+  chrome: chromeConfig,
+  screenChrome,
   instances,
   entities,
   panelAreaId,
   selectedKey,
+  selectedChrome,
   overlapKeys,
   zoom,
   showGrid,
   onSelect,
+  onSelectChrome,
   onUpdate,
   onAdd,
   onDuplicate,
@@ -115,7 +127,14 @@ export function Canvas({
     () => new Map(entities.map((entity) => [entity.entity_id, entity])),
     [entities],
   );
-  const chrome = useMemo(() => chromeMetrics(registry), [registry]);
+  const visible = useMemo(
+    () => chromeVisible(chromeConfig, { chrome: screenChrome }),
+    [chromeConfig, screenChrome],
+  );
+  const chrome = useMemo(
+    () => chromeMetrics(registry, visible),
+    [registry, visible],
+  );
   const contentBottom = registry.limits.panel_height - chrome.bottom;
 
   useEffect(() => {
@@ -246,22 +265,34 @@ export function Canvas({
           />
           {showGrid ? <div className="hp-grid" /> : null}
 
-          {chrome.topComponents.map((component) => (
-            <PinnedBand
-              key={component.name}
-              component={component}
-              position="top"
-              height={component.default_size?.[1] ?? 0}
-            />
-          ))}
-          {chrome.bottomComponents.map((component) => (
-            <PinnedBand
-              key={component.name}
-              component={component}
-              position="bottom"
-              height={component.default_size?.[1] ?? 0}
-            />
-          ))}
+          {visible.header
+            ? chrome.topComponents.map((component) => (
+                <ChromeBand
+                  key={component.name}
+                  component={component}
+                  slot="header"
+                  position="top"
+                  height={component.default_size?.[1] ?? 0}
+                  chrome={chromeConfig}
+                  selected={selectedChrome === "header"}
+                  onSelect={() => onSelectChrome("header")}
+                />
+              ))
+            : null}
+          {visible.footer
+            ? chrome.bottomComponents.map((component) => (
+                <ChromeBand
+                  key={component.name}
+                  component={component}
+                  slot="footer"
+                  position="bottom"
+                  height={component.default_size?.[1] ?? 0}
+                  chrome={chromeConfig}
+                  selected={selectedChrome === "footer"}
+                  onSelect={() => onSelectChrome("footer")}
+                />
+              ))
+            : null}
 
           {placed.length === 0 ? (
             <div className="hp-empty-card">
@@ -379,24 +410,72 @@ export function Canvas({
   );
 }
 
-function PinnedBand({
+function ChromeBand({
   component,
+  slot,
   position,
   height,
+  chrome,
+  selected,
+  onSelect,
 }: {
   component: ComponentInfo;
+  slot: ChromeSlot;
   position: "top" | "bottom";
   height: number;
+  chrome: ChromeConfig;
+  selected: boolean;
+  onSelect: () => void;
 }) {
   return (
     <div
-      className={`hp-pinned ${position}`}
+      className={`hp-pinned ${position} ${selected ? "selected" : ""}`}
       style={{ height: `${height}px` }}
-      aria-label={`${component.name} (locked chrome)`}
+      aria-label={`${component.name} (shared ${slot})`}
+      role="button"
+      tabIndex={0}
+      onPointerDown={(event) => {
+        event.stopPropagation();
+        onSelect();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onSelect();
+        }
+      }}
     >
-      <ha-icon icon={component.icon} />
-      <span className="hp-pinned-name">{component.name}</span>
-      <span className="hp-locked">Locked chrome</span>
+      <div className="hp-pinned-head">
+        <ha-icon icon={component.icon} />
+        <span className="hp-pinned-name">
+          {slot === "header" ? "Header" : "Footer"}
+        </span>
+        <span className="hp-locked">Shared</span>
+      </div>
+      {slot === "header" ? (
+        <div className="hp-pinned-preview">
+          <strong>{chrome.header.title.trim() || "Room name"}</strong>
+          <span className="hp-pinned-meta">
+            Clock · inside · outside · weather
+          </span>
+          <span className="hp-pinned-meta">
+            Back · gear · notifications · timers
+          </span>
+        </div>
+      ) : (
+        <div className="hp-pinned-tabs">
+          {chrome.footer.tabs.length === 0 ? (
+            <span className="hp-pinned-meta">No tabs</span>
+          ) : (
+            chrome.footer.tabs.map((tab) => (
+              <span className="hp-chrome-chip" key={tab.target}>
+                {tab.label}
+                <small>{tab.target}</small>
+              </span>
+            ))
+          )}
+        </div>
+      )}
     </div>
   );
 }

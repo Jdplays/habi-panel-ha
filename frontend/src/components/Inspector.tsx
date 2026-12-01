@@ -2,6 +2,7 @@ import {
   CARD_CONTROL_DOMAINS,
   CARD_ENTITY_DOMAINS,
   CARD_TITLES,
+  chromeTabLabel,
   componentMap,
   componentSupportsEntity,
   entityDomain,
@@ -10,12 +11,15 @@ import {
 import type {
   BindingType,
   CardAction,
+  ChromeConfig,
+  ChromeSlot,
   ComponentInfo,
   DraftInstance,
   DraftScreen,
   EntityInfo,
   Rect,
   Registry,
+  ScreenChrome,
 } from "../types";
 
 interface InspectorProps {
@@ -23,6 +27,8 @@ interface InspectorProps {
   screen: DraftScreen | null;
   instance: DraftInstance | null;
   component: ComponentInfo | null;
+  chrome: ChromeConfig;
+  selectedChrome: ChromeSlot | null;
   screens: DraftScreen[];
   entities: EntityInfo[];
   panelAreaId: string | null;
@@ -30,6 +36,9 @@ interface InspectorProps {
   onUpdate: (key: string, rect: Rect) => void;
   onCardChange: (key: string, patch: Partial<DraftInstance>) => void;
   onBinding: (key: string, slot: string, subject: string | null) => void;
+  onChromeChange: (chrome: ChromeConfig) => void;
+  onScreenChromeChange: (key: string, patch: ScreenChrome) => void;
+  onSelectChrome: (slot: ChromeSlot | null) => void;
   onDelete: (key: string) => void;
   onDuplicate: (key: string) => void;
   onRenameScreen: (key: string, id: string) => void;
@@ -52,6 +61,8 @@ export function Inspector({
   screen,
   instance,
   component,
+  chrome,
+  selectedChrome,
   screens,
   entities,
   panelAreaId,
@@ -59,6 +70,9 @@ export function Inspector({
   onUpdate,
   onCardChange,
   onBinding,
+  onChromeChange,
+  onScreenChromeChange,
+  onSelectChrome,
   onDelete,
   onDuplicate,
   onRenameScreen,
@@ -68,6 +82,31 @@ export function Inspector({
 }: InspectorProps) {
   if (!screen) {
     return null;
+  }
+
+  if (selectedChrome) {
+    return (
+      <aside className="hp-inspector">
+        <ChromeSettings
+          chrome={chrome}
+          slot={selectedChrome}
+          screens={screens}
+          registry={registry}
+          onChromeChange={onChromeChange}
+        />
+        <ScreenChromeSettings
+          chrome={chrome}
+          screen={screen}
+          onScreenChromeChange={onScreenChromeChange}
+        />
+        <button
+          className="hp-button small ghost"
+          onClick={() => onSelectChrome(null)}
+        >
+          Done editing {selectedChrome}
+        </button>
+      </aside>
+    );
   }
 
   if (!instance || !component) {
@@ -111,11 +150,16 @@ export function Inspector({
             </div>
           </div>
         </div>
+        <ScreenChromeSettings
+          chrome={chrome}
+          screen={screen}
+          onScreenChromeChange={onScreenChromeChange}
+        />
         <div className="hp-card">
           <h3>Getting started</h3>
           <p className="hp-hint" style={{ marginTop: 0 }}>
             Select a card on the canvas to edit its position, size, and
-            bindings. Pinned chrome is added automatically.
+            bindings. Select the header or footer to edit the shared chrome.
           </p>
           <button className="hp-button small" onClick={onPreset}>
             Add home preset
@@ -457,6 +501,235 @@ export function Inspector({
         </div>
       )}
     </aside>
+  );
+}
+
+function ChromeSettings({
+  chrome,
+  slot,
+  screens,
+  registry,
+  onChromeChange,
+}: {
+  chrome: ChromeConfig;
+  slot: ChromeSlot;
+  screens: DraftScreen[];
+  registry: Registry;
+  onChromeChange: (chrome: ChromeConfig) => void;
+}) {
+  if (slot === "header") {
+    return (
+      <div className="hp-card">
+        <div className="hp-instance-title">
+          <ha-icon icon="mdi:page-layout-header" />
+          <div>
+            <strong>Header</strong>
+            <div className="hp-hint">Shared by every screen</div>
+          </div>
+        </div>
+        <label className="hp-check">
+          <input
+            type="checkbox"
+            checked={chrome.header.enabled}
+            onChange={(event) =>
+              onChromeChange({
+                ...chrome,
+                header: { ...chrome.header, enabled: event.target.checked },
+              })
+            }
+          />
+          Show the header
+        </label>
+        <div className="hp-field" style={{ marginTop: 10 }}>
+          <label htmlFor="hp-chrome-title">Title</label>
+          <input
+            id="hp-chrome-title"
+            className="hp-input"
+            maxLength={registry.limits.max_chrome_title}
+            placeholder="Room name"
+            value={chrome.header.title}
+            onChange={(event) =>
+              onChromeChange({
+                ...chrome,
+                header: { ...chrome.header, title: event.target.value },
+              })
+            }
+          />
+          <div className="hp-hint">
+            Leave blank to use the panel device's room name.
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const tabs = chrome.footer.tabs;
+  const usedTargets = new Set(tabs.map((tab) => tab.target));
+  const addTab = () => {
+    if (tabs.length >= registry.limits.max_chrome_tabs) {
+      return;
+    }
+    const target = screens.find((screen) => !usedTargets.has(screen.id));
+    if (!target) {
+      return;
+    }
+    onChromeChange({
+      ...chrome,
+      footer: {
+        ...chrome.footer,
+        tabs: [
+          ...tabs,
+          { label: chromeTabLabel(target.id), target: target.id },
+        ],
+      },
+    });
+  };
+  const updateTab = (index: number, patch: { label?: string; target?: string }) => {
+    onChromeChange({
+      ...chrome,
+      footer: {
+        ...chrome.footer,
+        tabs: tabs.map((tab, position) =>
+          position === index ? { ...tab, ...patch } : tab,
+        ),
+      },
+    });
+  };
+
+  return (
+    <div className="hp-card">
+      <div className="hp-instance-title">
+        <ha-icon icon="mdi:dock-bottom" />
+        <div>
+          <strong>Footer</strong>
+          <div className="hp-hint">Shared by every screen</div>
+        </div>
+      </div>
+      <label className="hp-check">
+        <input
+          type="checkbox"
+          checked={chrome.footer.enabled}
+          onChange={(event) =>
+            onChromeChange({
+              ...chrome,
+              footer: { ...chrome.footer, enabled: event.target.checked },
+            })
+          }
+        />
+        Show the footer
+      </label>
+      <div className="hp-divider" />
+      <h3 style={{ marginTop: 0 }}>Tabs</h3>
+      {tabs.length === 0 ? (
+        <p className="hp-hint" style={{ marginTop: 0 }}>
+          No footer tabs. Add one to navigate between screens.
+        </p>
+      ) : (
+        tabs.map((tab, index) => (
+          <div className="hp-tab-row" key={`${tab.target}-${index}`}>
+            <input
+              className="hp-input"
+              maxLength={registry.limits.max_chrome_tab_label}
+              aria-label="Tab label"
+              value={tab.label}
+              onChange={(event) =>
+                updateTab(index, { label: event.target.value })
+              }
+            />
+            <select
+              className="hp-select"
+              aria-label="Tab target screen"
+              value={tab.target}
+              onChange={(event) =>
+                updateTab(index, { target: event.target.value })
+              }
+            >
+              {screens.map((screen) => (
+                <option
+                  value={screen.id}
+                  key={screen.key}
+                  disabled={
+                    screen.id !== tab.target && usedTargets.has(screen.id)
+                  }
+                >
+                  {screen.id}
+                </option>
+              ))}
+            </select>
+            <button
+              className="hp-button small danger"
+              onClick={() =>
+                onChromeChange({
+                  ...chrome,
+                  footer: {
+                    ...chrome.footer,
+                    tabs: tabs.filter((_, position) => position !== index),
+                  },
+                })
+              }
+            >
+              Remove
+            </button>
+          </div>
+        ))
+      )}
+      <button
+        className="hp-button small"
+        onClick={addTab}
+        disabled={tabs.length >= registry.limits.max_chrome_tabs}
+      >
+        Add tab
+      </button>
+      <div className="hp-hint" style={{ marginTop: 8 }}>
+        A tab can only point at a screen in this document. The footer holds up
+        to {registry.limits.max_chrome_tabs} tabs.
+      </div>
+    </div>
+  );
+}
+
+function ScreenChromeSettings({
+  chrome,
+  screen,
+  onScreenChromeChange,
+}: {
+  chrome: ChromeConfig;
+  screen: DraftScreen;
+  onScreenChromeChange: (key: string, patch: ScreenChrome) => void;
+}) {
+  return (
+    <div className="hp-card">
+      <h3>Chrome on this screen</h3>
+      <label className="hp-check">
+        <input
+          type="checkbox"
+          checked={chrome.header.enabled && screen.chrome?.header !== false}
+          disabled={!chrome.header.enabled}
+          onChange={(event) =>
+            onScreenChromeChange(screen.key, {
+              header: event.target.checked ? undefined : false,
+            })
+          }
+        />
+        Header
+      </label>
+      <label className="hp-check">
+        <input
+          type="checkbox"
+          checked={chrome.footer.enabled && screen.chrome?.footer !== false}
+          disabled={!chrome.footer.enabled}
+          onChange={(event) =>
+            onScreenChromeChange(screen.key, {
+              footer: event.target.checked ? undefined : false,
+            })
+          }
+        />
+        Footer
+      </label>
+      <div className="hp-hint">
+        Untick either one to remove it from this screen only.
+      </div>
+    </div>
   );
 }
 

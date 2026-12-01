@@ -177,6 +177,9 @@ async def ws_get_registry(
                 "max_instances": const.MAX_LAYOUT_INSTANCES,
                 "max_bytes": const.MAX_LAYOUT_BYTES,
                 "max_screen_id": 32,
+                "max_chrome_tabs": const.MAX_CHROME_TABS,
+                "max_chrome_tab_label": const.MAX_CHROME_TAB_LABEL,
+                "max_chrome_title": const.MAX_CARD_TEXT,
             },
         },
     )

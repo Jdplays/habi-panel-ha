@@ -61,6 +61,8 @@ LAYOUT_STORAGE_VERSION: Final = 1
 MAX_CARD_ID: Final = 32
 MAX_CARD_TEXT: Final = 48
 MAX_ENTITY_ID: Final = 128
+MAX_CHROME_TABS: Final = 4
+MAX_CHROME_TAB_LABEL: Final = 24
 
 # Services and the admin WebSocket surface that edit layouts. The panel
 # session commands above stay system-user-only; these are for Home

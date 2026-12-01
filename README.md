@@ -33,10 +33,13 @@ The WYSIWYG editor is available at **Panel layout** in the sidebar
 (admin-only). It composes the panel's screens on a 720×720 canvas:
 drag, resize, snap, and flag overlaps; pick components from the palette;
 configure each card's entity, title, area-aware subtitle, and tap action;
-manage screens; and publish. It shows the revision the panel last
-applied, supports reset-to-default, duplicates, and a home-card preset.
-The editor uses a registry-driven web preview today; the real LVGL WASM
-preview is a follow-up.
+manage screens; and publish. The shared header and footer live in their
+own Chrome section: enable or disable them for the panel, edit the header
+title and footer tabs, or remove either one from an individual screen.
+The editor shows the revision the panel last applied, supports
+reset-to-default, duplicates, and a home-card preset. It uses a
+registry-driven web preview today; the real LVGL WASM preview is a
+follow-up.
 
 The home cards are now backed by Home Assistant entities: light/switch
 cards show on state and brightness, climate and temperature-sensor cards

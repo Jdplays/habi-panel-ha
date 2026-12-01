@@ -21,8 +21,15 @@ from homeassistant.helpers.storage import Store
 from . import cards, const
 from .registry import Registry
 
-TOP_LEVEL_KEYS = frozenset({"schema_version", "revision", "device", "screens"})
-SCREEN_KEYS = frozenset({"id", "instances"})
+TOP_LEVEL_KEYS = frozenset(
+    {"schema_version", "revision", "device", "chrome", "screens"}
+)
+SCREEN_KEYS = frozenset({"id", "instances", "chrome"})
+CHROME_KEYS = frozenset({"header", "footer"})
+CHROME_HEADER_KEYS = frozenset({"enabled", "title"})
+CHROME_FOOTER_KEYS = frozenset({"enabled", "tabs"})
+CHROME_TAB_KEYS = frozenset({"label", "target"})
+SCREEN_CHROME_KEYS = frozenset({"header", "footer"})
 INSTANCE_KEYS = frozenset(
     {
         "component",
@@ -80,6 +87,72 @@ def _check_keys(mapping: dict[str, Any], allowed: frozenset[str], path: str) -> 
     unknown = set(mapping) - allowed
     if unknown:
         _fail(path, f"unknown keys {sorted(unknown)}")
+
+
+def _boolean(value: Any, path: str) -> bool:
+    if not isinstance(value, bool):
+        _fail(path, "expected a boolean")
+    return value
+
+
+def _validate_screen_chrome(chrome: Any, path: str) -> None:
+    """Per-screen chrome overrides: false removes the chrome on this screen."""
+    if not isinstance(chrome, dict):
+        _fail(path, "expected an object")
+    _check_keys(chrome, SCREEN_CHROME_KEYS, path)
+    for key in SCREEN_CHROME_KEYS & chrome.keys():
+        _boolean(chrome[key], f"{path}.{key}")
+
+
+def _validate_chrome(chrome: Any, path: str, screen_ids: set[str]) -> None:
+    """The panel-wide header and footer configuration."""
+    if not isinstance(chrome, dict):
+        _fail(path, "expected an object")
+    _check_keys(chrome, CHROME_KEYS, path)
+
+    header = chrome.get("header")
+    if header is not None:
+        if not isinstance(header, dict):
+            _fail(f"{path}.header", "expected an object")
+        _check_keys(header, CHROME_HEADER_KEYS, f"{path}.header")
+        if "enabled" in header:
+            _boolean(header["enabled"], f"{path}.header.enabled")
+        if "title" in header:
+            _card_text(header["title"], f"{path}.header.title")
+
+    footer = chrome.get("footer")
+    if footer is None:
+        return
+    if not isinstance(footer, dict):
+        _fail(f"{path}.footer", "expected an object")
+    _check_keys(footer, CHROME_FOOTER_KEYS, f"{path}.footer")
+    if "enabled" in footer:
+        _boolean(footer["enabled"], f"{path}.footer.enabled")
+
+    tabs = footer.get("tabs")
+    if tabs is None:
+        return
+    if not isinstance(tabs, list):
+        _fail(f"{path}.footer.tabs", "expected a list")
+    if len(tabs) > const.MAX_CHROME_TABS:
+        _fail(
+            f"{path}.footer.tabs",
+            f"more than {const.MAX_CHROME_TABS} tabs",
+        )
+    for index, tab in enumerate(tabs):
+        tab_path = f"{path}.footer.tabs[{index}]"
+        if not isinstance(tab, dict):
+            _fail(tab_path, "expected an object")
+        _check_keys(tab, CHROME_TAB_KEYS, tab_path)
+        label = _string(tab.get("label"), f"{tab_path}.label")
+        if len(label) > const.MAX_CHROME_TAB_LABEL:
+            _fail(
+                f"{tab_path}.label",
+                f"longer than {const.MAX_CHROME_TAB_LABEL} characters",
+            )
+        target = _string(tab.get("target"), f"{tab_path}.target")
+        if target not in screen_ids:
+            _fail(f"{tab_path}.target", f"unknown screen {target!r}")
 
 
 def _check_size_pair(
@@ -259,6 +332,9 @@ def _validate_screen(
     if len(screen_id) > MAX_SCREEN_ID:
         _fail(f"{path}.id", f"longer than {MAX_SCREEN_ID} characters")
 
+    if "chrome" in screen:
+        _validate_screen_chrome(screen["chrome"], f"{path}.chrome")
+
     instances = screen.get("instances")
     if not isinstance(instances, list):
         _fail(f"{path}.instances", "expected a list")
@@ -317,6 +393,9 @@ def validate_document(document: Any, registry: Registry, device_id: str) -> None
         if screen_id in seen_ids:
             _fail(f"{path}.id", f"duplicate screen id {screen_id!r}")
         seen_ids.add(screen_id)
+
+    if "chrome" in document:
+        _validate_chrome(document["chrome"], "chrome", seen_ids)
 
     seen_cards: set[str] = set()
     for index, screen in enumerate(screens):

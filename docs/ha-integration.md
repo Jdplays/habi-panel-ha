@@ -2,8 +2,9 @@
 
 Status: phases 1–4 implemented, plus per-card live data for the home
 cards: relay state, layout authoring and delivery, the WYSIWYG editor,
-and entity-backed lights, climate, and covers with titles, area-aware
-subtitles, and tap actions. The remaining HA-owned channels (weather,
+global header/footer chrome with per-screen removal, and entity-backed
+lights, climate, and covers with titles, area-aware subtitles, and tap
+actions. The remaining HA-owned channels (weather,
 notices, timers, and the richer light layers) are the plan. The editor's
 live preview currently uses the web renderer; the LVGL WASM renderer is
 a follow-up. This document covers everything that runs on the Home
@@ -347,21 +348,33 @@ JSON, one document per panel:
   "schema_version": 1,
   "revision": 3,
   "device": "<panel device ID>",
+  "chrome": {
+    "header": { "enabled": true, "title": "Kitchen" },
+    "footer": {
+      "enabled": true,
+      "tabs": [
+        { "label": "Home", "target": "home" },
+        { "label": "Rooms", "target": "rooms" }
+      ]
+    }
+  },
   "screens": [
     {
       "id": "home",
       "instances": [
-        { "component": "context_header", "pinned": true },
         { "component": "main_light_card", "id": "card_kitchen_lights",
           "entity": "light.kitchen", "title": "Kitchen lights",
           "action": "toggle", "x": 24, "y": 196, "w": 672, "h": 148 },
         { "component": "blinds_card", "id": "card_living_blinds",
           "entity": "cover.living_blinds", "subtitle": "",
-          "action": "toggle", "x": 364, "y": 364, "w": 332, "h": 244 },
-        { "component": "navigation_dock", "pinned": true }
+          "action": "toggle", "x": 364, "y": 364, "w": 332, "h": 244 }
       ]
     },
-    { "id": "rooms", "instances": [ "…" ] }
+    {
+      "id": "rooms",
+      "chrome": { "footer": false },
+      "instances": [ "…" ]
+    }
   ]
 }
 ```
@@ -384,11 +397,21 @@ apply and is authoritative):
 - At most 8 screens, 24 instances per screen, 16 KiB for the document.
 - `component` must be a name from the registry of **the panel's own
   firmware**, and must be `placeable` there.
-- **Pinned vs placed.** Chrome components (`context_header`,
-  `navigation_dock`) self-position from their internal view geometry, so
-  instances marked `"pinned": true` ignore x/y/w/h and are locked in the
-  editor. Content components are freely placed in the band between them
-  (`y` 184…628).
+- **Chrome.** `chrome` configures the panel-wide header and footer.
+  `header.enabled` and `footer.enabled` default to true; `header.title`
+  overrides the room name (empty/absent uses the panel device's area).
+  `footer.tabs` holds at most four `{label, target}` entries, each target
+  naming an existing screen; the panel hides unused dock slots.
+- **Per-screen chrome.** A screen may set `chrome.header` or
+  `chrome.footer` to `false` to remove that shared chrome on that screen
+  only. It cannot add chrome the panel-wide config disabled.
+- **Pinned vs placed.** Legacy documents may still list
+  `context_header`/`navigation_dock` as pinned instances; the editor
+  migrates those into `chrome` on load. When `chrome` is present the
+  panel ignores pinned chrome instances and builds the configured chrome
+  itself. Content components are freely placed in the band between the
+  visible chrome (`y` 184…628 with both bands, more room when a band is
+  removed).
 - `x`/`y` within 0…719; `w`/`h` within the component's min/max size;
   non-pinned instances must not overlap (editor-enforced; the panel
   checks bounds, not overlap).
@@ -600,17 +623,22 @@ UX:
 - A 720×720 canvas (zoomable) with a screen selector for the document's
   screens.
 - Palette on the left: the `placeable && !pinned` components from the
-  panel's registry, at their default sizes; pinned chrome is inserted
-  automatically.
+  panel's registry, at their default sizes. Header and footer are a
+  separate **Chrome** card, not palette components: each can be enabled
+  or disabled for the panel, and selected on the canvas to edit it.
 - Select, drag, and resize instances; snap to an 8 px grid and to screen
-  edges; overlaps flagged. Pinned chrome renders as locked bands at top
-  and bottom.
+  edges; overlaps flagged. The shared header/footer render as selectable
+  bands at top and bottom.
 - Selecting an instance shows its **Card content**: an entity picker
   limited to the component's domains, title, subtitle mode (auto room /
   hidden / custom), and a tap action. Auto room subtitles hide when the
   entity is in the panel device's own area. The panel below it shows one
   binding row per declared slot for unmapped cards; the subject list is
   finite because the data model is fixed.
+- Selecting the header edits its title override; selecting the footer
+  edits up to four tabs (label plus target screen). The Screen inspector
+  can remove either shared band from the current screen without changing
+  other screens.
 - **Live preview:** the canvas renders the *actual* LVGL components via
   the project's exported `lved-runtime` WASM build, so the preview is the
   real thing, including fonts and bindings. The fallback is a plain web
@@ -644,11 +672,14 @@ disconnect, status, save, and reset. The page subscribes to it to keep
 the applied-revision indicator current without polling.
 
 The canvas snaps to an 8 px grid, clamps moved/resized cards to the band
-between the pinned chrome, and flags overlaps without blocking publish
-(the panel checks bounds, not overlap). Pinned chrome is inserted
-automatically on save. The inspector edits x/y/w/h and one dropdown per
-declared slot, filtered to subjects of the matching type. Duplicate
-(instance or screen), delete, keyboard nudge, the home-card preset, and
+between the visible chrome, and flags overlaps without blocking publish
+(the panel checks bounds, not overlap). Header and footer are edited as
+shared chrome, not palette components: the Chrome card enables them, the
+canvas bands select them, the inspector edits the header title and footer
+tabs, and Screen settings can remove either band on one screen. The
+instance inspector edits x/y/w/h and one dropdown per declared slot,
+filtered to subjects of the matching type. Duplicate (instance or
+screen), delete, keyboard nudge, the home-card preset, and
 reset-to-default are included.
 
 Preview rendering: this phase ships the fallback web renderer described
@@ -699,10 +730,11 @@ contract.
    screen; promoting the remaining screens is follow-on work.
 4. **Editor:** canvas MVP (move/resize/publish) → bindings → polish
    (duplicates, presets, reset-to-default). — *Done:* the admin panel,
-   canvas with snapping/overlap flags, palette, pinned chrome, binding
-   inspector, publish/reset with revision tracking, duplicate/delete and
-   the home-card preset. The LVGL WASM live preview is the remaining
-   follow-up; the web renderer is in place.
+   canvas with snapping/overlap flags, palette, global header/footer
+   chrome with per-screen removal, binding inspector, publish/reset with
+   revision tracking, duplicate/delete and the home-card preset. The
+   LVGL WASM live preview is the remaining follow-up; the web renderer is
+   in place.
 
 **Later — media:** camera selection and encoding settings, frame push
 over the session's `media` envelope.

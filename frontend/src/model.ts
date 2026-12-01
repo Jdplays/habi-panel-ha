@@ -1,4 +1,7 @@
 import type {
+  ChromeConfig,
+  ChromeSlot,
+  ChromeTab,
   ComponentInfo,
   DraftInstance,
   DraftScreen,
@@ -7,6 +10,7 @@ import type {
   LayoutScreen,
   Rect,
   Registry,
+  ScreenChrome,
 } from "./types";
 
 let counter = 0;
@@ -65,8 +69,26 @@ export function componentMap(registry: Registry): Map<string, ComponentInfo> {
   return new Map(registry.components.map((component) => [component.name, component]));
 }
 
-export function isBottomPinned(name: string): boolean {
-  return name.includes("dock") || name.includes("navigation");
+export const HEADER_COMPONENT = "context_header";
+export const FOOTER_COMPONENT = "navigation_dock";
+
+export function chromeSlotForComponent(name: string): ChromeSlot | null {
+  if (name === HEADER_COMPONENT) {
+    return "header";
+  }
+  if (name === FOOTER_COMPONENT) {
+    return "footer";
+  }
+  return null;
+}
+
+export function isChromeComponent(name: string): boolean {
+  return chromeSlotForComponent(name) !== null;
+}
+
+export interface ChromeVisibility {
+  header: boolean;
+  footer: boolean;
 }
 
 export interface ChromeMetrics {
@@ -76,28 +98,113 @@ export interface ChromeMetrics {
   bottomComponents: ComponentInfo[];
 }
 
-export function chromeMetrics(registry: Registry): ChromeMetrics {
+export function chromeVisible(
+  chrome: ChromeConfig,
+  screen: { chrome?: ScreenChrome } | null | undefined,
+): ChromeVisibility {
+  return {
+    header: chrome.header.enabled && screen?.chrome?.header !== false,
+    footer: chrome.footer.enabled && screen?.chrome?.footer !== false,
+  };
+}
+
+export function chromeMetrics(
+  registry: Registry,
+  visible: ChromeVisibility = { header: true, footer: true },
+): ChromeMetrics {
   const pinned = registry.components.filter(
     (component) => component.placeable && component.pinned,
   );
   const topComponents = pinned.filter(
-    (component) => !isBottomPinned(component.name),
+    (component) => chromeSlotForComponent(component.name) === "header",
   );
-  const bottomComponents = pinned.filter((component) =>
-    isBottomPinned(component.name),
+  const bottomComponents = pinned.filter(
+    (component) => chromeSlotForComponent(component.name) === "footer",
   );
   return {
-    top: Math.max(0, ...topComponents.map((c) => c.default_size?.[1] ?? 0)),
-    bottom: Math.max(0, ...bottomComponents.map((c) => c.default_size?.[1] ?? 0)),
+    top: visible.header
+      ? Math.max(0, ...topComponents.map((c) => c.default_size?.[1] ?? 0))
+      : 0,
+    bottom: visible.footer
+      ? Math.max(0, ...bottomComponents.map((c) => c.default_size?.[1] ?? 0))
+      : 0,
     topComponents,
     bottomComponents,
   };
 }
 
-export function pinnedInstances(registry: Registry): LayoutInstance[] {
-  return registry.components
-    .filter((component) => component.placeable && component.pinned)
-    .map((component) => ({ component: component.name, pinned: true }));
+export function chromeTabLabel(id: string): string {
+  const label = id
+    .replace(/[_-]+/g, " ")
+    .trim()
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+  return (label || "Screen").slice(0, 24);
+}
+
+export function defaultChrome(screens: Array<{ id: string }> = []): ChromeConfig {
+  return {
+    header: { enabled: true, title: "" },
+    footer: {
+      enabled: true,
+      tabs: screens.slice(0, 4).map((screen) => ({
+        label: chromeTabLabel(screen.id),
+        target: screen.id,
+      })),
+    },
+  };
+}
+
+function sanitizeTabs(tabs: ChromeTab[], screens: Array<{ id: string }>): ChromeTab[] {
+  const ids = new Set(screens.map((screen) => screen.id));
+  const seen = new Set<string>();
+  const clean: ChromeTab[] = [];
+  for (const tab of tabs) {
+    if (!tab || !ids.has(tab.target) || seen.has(tab.target)) {
+      continue;
+    }
+    seen.add(tab.target);
+    clean.push({
+      label: (tab.label || chromeTabLabel(tab.target)).slice(0, 24),
+      target: tab.target,
+    });
+    if (clean.length >= 4) {
+      break;
+    }
+  }
+  return clean;
+}
+
+function normalizeChrome(chrome: ChromeConfig | undefined, screens: Array<{ id: string }>): ChromeConfig {
+  const fallback = defaultChrome(screens);
+  return {
+    header: {
+      enabled: chrome?.header?.enabled ?? fallback.header.enabled,
+      title: chrome?.header?.title ?? "",
+    },
+    footer: {
+      enabled: chrome?.footer?.enabled ?? fallback.footer.enabled,
+      tabs: sanitizeTabs(chrome?.footer?.tabs ?? fallback.footer.tabs, screens),
+    },
+  };
+}
+
+function legacyChrome(
+  rawScreens: LayoutScreen[],
+  screens: Array<{ id: string }>,
+): ChromeConfig {
+  const header = rawScreens.some((screen) =>
+    screen.instances.some((instance) => instance.component === HEADER_COMPONENT),
+  );
+  const footer = rawScreens.some((screen) =>
+    screen.instances.some((instance) => instance.component === FOOTER_COMPONENT),
+  );
+  return {
+    header: { enabled: header, title: "" },
+    footer: {
+      enabled: footer,
+      tabs: footer ? defaultChrome(screens).footer.tabs : [],
+    },
+  };
 }
 
 export function defaultBindings(
@@ -140,22 +247,12 @@ export function makeInstance(
   };
 }
 
-export function createBlankScreen(
-  registry: Registry,
-  id: string,
-): DraftScreen {
-  return {
-    key: uid("screen"),
-    id,
-    instances: pinnedInstances(registry).map((instance) => ({
-      ...instance,
-      key: uid("instance"),
-    })),
-  };
+export function createBlankScreen(id: string): DraftScreen {
+  return { key: uid("screen"), id, instances: [] };
 }
 
-export function blankScreens(registry: Registry): DraftScreen[] {
-  return [createBlankScreen(registry, "home")];
+export function blankScreens(): DraftScreen[] {
+  return [createBlankScreen("home")];
 }
 
 export function nextScreenId(screens: DraftScreen[]): string {
@@ -177,10 +274,12 @@ export function sanitizeScreenId(value: string): string {
     .slice(0, 32);
 }
 
-export function fromDocument(
-  document: LayoutDocument,
-  registry: Registry,
-): DraftScreen[] {
+export interface ParsedDocument {
+  screens: DraftScreen[];
+  chrome: ChromeConfig;
+}
+
+export function fromDocument(document: LayoutDocument): ParsedDocument {
   const used = new Set(
     document.screens.flatMap((screen) =>
       screen.instances
@@ -188,52 +287,106 @@ export function fromDocument(
         .filter((id): id is string => Boolean(id)),
     ),
   );
-  return document.screens.map((screen) => ({
-    key: uid("screen"),
-    id: screen.id,
-    instances: ensurePinned(screen.instances, registry).map((instance) => {
-      let id = instance.id;
-      if (!instance.pinned && !id && componentSupportsEntity(instance.component)) {
-        id = newCardId();
-        while (used.has(id)) {
-          id = newCardId();
-        }
-        used.add(id);
+  const legacy = !document.chrome;
+  const legacyHeader =
+    legacy &&
+    document.screens.some((screen) =>
+      screen.instances.some(
+        (instance) => instance.component === HEADER_COMPONENT,
+      ),
+    );
+  const legacyFooter =
+    legacy &&
+    document.screens.some((screen) =>
+      screen.instances.some(
+        (instance) => instance.component === FOOTER_COMPONENT,
+      ),
+    );
+  const screens = document.screens.map((screen) => {
+    const draft: DraftScreen = {
+      key: uid("screen"),
+      id: screen.id,
+      instances: screen.instances
+        .filter((instance) => !isChromeComponent(instance.component))
+        .map((instance) => {
+          let id = instance.id;
+          if (!id && componentSupportsEntity(instance.component)) {
+            id = newCardId();
+            while (used.has(id)) {
+              id = newCardId();
+            }
+            used.add(id);
+          }
+          return {
+            ...instance,
+            ...(id ? { id } : {}),
+            key: uid("instance"),
+          };
+        }),
+    };
+    if (screen.chrome) {
+      draft.chrome = { ...screen.chrome };
+    } else if (legacy) {
+      const override: ScreenChrome = {};
+      if (
+        legacyHeader &&
+        !screen.instances.some(
+          (instance) => instance.component === HEADER_COMPONENT,
+        )
+      ) {
+        override.header = false;
       }
-      return {
-        ...instance,
-        ...(id ? { id } : {}),
-        key: uid("instance"),
-      };
-    }),
-  }));
-}
-
-export function ensurePinned(
-  instances: LayoutInstance[],
-  registry: Registry,
-): LayoutInstance[] {
-  const present = new Set(instances.map((instance) => instance.component));
-  const missing = pinnedInstances(registry).filter(
-    (instance) => !present.has(instance.component),
-  );
-  return [...instances, ...missing];
+      if (
+        legacyFooter &&
+        !screen.instances.some(
+          (instance) => instance.component === FOOTER_COMPONENT,
+        )
+      ) {
+        override.footer = false;
+      }
+      if (override.header !== undefined || override.footer !== undefined) {
+        draft.chrome = override;
+      }
+    }
+    return draft;
+  });
+  const chrome = document.chrome
+    ? normalizeChrome(document.chrome, screens)
+    : legacyChrome(document.screens, screens);
+  return { screens, chrome };
 }
 
 export function toDocument(
   screens: DraftScreen[],
-  registry: Registry,
   base: LayoutDocument | null,
   device: string,
+  chrome: ChromeConfig,
 ): LayoutDocument {
-  const cleanScreens: LayoutScreen[] = screens.map((screen) => ({
-    id: screen.id,
-    instances: ensurePinned(screen.instances, registry).map(stripDraft),
-  }));
+  const cleanScreens: LayoutScreen[] = screens.map((screen) => {
+    const clean: LayoutScreen = {
+      id: screen.id,
+      instances: screen.instances
+        .filter(
+          (instance) => !instance.pinned && !isChromeComponent(instance.component),
+        )
+        .map(stripDraft),
+    };
+    if (screen.chrome?.header === false || screen.chrome?.footer === false) {
+      clean.chrome = {};
+      if (screen.chrome.header === false) {
+        clean.chrome.header = false;
+      }
+      if (screen.chrome.footer === false) {
+        clean.chrome.footer = false;
+      }
+    }
+    return clean;
+  });
   return {
     schema_version: base?.schema_version ?? 1,
     revision: base?.revision ?? 1,
     device,
+    chrome: normalizeChrome(chrome, screens),
     screens: cleanScreens,
   };
 }
@@ -319,9 +472,10 @@ export function findFreeSpot(
   component: ComponentInfo,
   instances: DraftInstance[],
   registry: Registry,
+  visible?: ChromeVisibility,
 ): Rect {
   const { w, h } = sizeOf(component);
-  const chrome = chromeMetrics(registry);
+  const chrome = chromeMetrics(registry, visible);
   const minX = 8;
   const minY = chrome.top + 8;
   const maxX = Math.max(minX, registry.limits.panel_width - w - 8);
@@ -357,6 +511,7 @@ export function findFreeSpot(
 export function validateDraft(
   screens: DraftScreen[],
   registry: Registry,
+  chrome: ChromeConfig,
 ): string[] {
   const errors: string[] = [];
   if (screens.length === 0) {
@@ -367,6 +522,28 @@ export function validateDraft(
   }
   const ids = new Set<string>();
   const screenIds = new Set(screens.map((screen) => screen.id));
+  if (chrome.header.title.length > registry.limits.max_chrome_title) {
+    errors.push("The header title is too long.");
+  }
+  if (chrome.footer.tabs.length > registry.limits.max_chrome_tabs) {
+    errors.push(
+      `The footer can have at most ${registry.limits.max_chrome_tabs} tabs.`,
+    );
+  }
+  const tabTargets = new Set<string>();
+  for (const tab of chrome.footer.tabs) {
+    if (!tab.label.trim()) {
+      errors.push("Every footer tab needs a label.");
+    } else if (tab.label.length > registry.limits.max_chrome_tab_label) {
+      errors.push(`The footer tab label "${tab.label}" is too long.`);
+    }
+    if (!screenIds.has(tab.target)) {
+      errors.push(`The footer tab "${tab.label}" targets an unknown screen.`);
+    } else if (tabTargets.has(tab.target)) {
+      errors.push(`The footer has more than one tab for "${tab.target}".`);
+    }
+    tabTargets.add(tab.target);
+  }
   const cardIds = new Set<string>();
   const components = componentMap(registry);
   for (const screen of screens) {
@@ -493,9 +670,10 @@ export function validateDraft(
 export function presetFor(
   registry: Registry,
   instances: DraftInstance[],
+  visible?: ChromeVisibility,
 ): DraftInstance[] {
   const components = componentMap(registry);
-  const chrome = chromeMetrics(registry);
+  const chrome = chromeMetrics(registry, visible);
   const width = registry.limits.panel_width;
   const top = chrome.top + 12;
   const preset: Array<{ name: string; x: number; y: number; w?: number; h?: number }> = [
