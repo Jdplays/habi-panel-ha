@@ -1,0 +1,225 @@
+"""Home Assistant-owned card data for the panel layout.
+
+The panel owns the relays. Everything else on the glass — lights,
+climate, covers, titles, room subtitles — is formatted here from Home
+Assistant entities and pushed as compact per-card values. The layout
+document decides which entity and action belong to each card; nothing is
+mapped globally, so a panel can show several lights or covers.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+
+from . import cards, const
+
+UNAVAILABLE = frozenset({"unavailable", "unknown"})
+ACTIVE_STATES = frozenset(
+    {"on", "open", "opening", "closing", "heat", "cool", "fan_only"}
+)
+MAX_TEXT = 48
+
+
+def _text(value: Any) -> str:
+    text = str(value).strip()
+    return text[:MAX_TEXT]
+
+
+def _temperature(value: Any, unit: str) -> str:
+    try:
+        number = round(float(value), 1)
+    except TypeError, ValueError:
+        return str(value)
+    if number == int(number):
+        number = int(number)
+    return f"{number}{unit}" if unit else str(number)
+
+
+def _unit(hass: HomeAssistant, attributes: dict[str, Any]) -> str:
+    unit = attributes.get("temperature_unit")
+    if isinstance(unit, str) and unit:
+        return unit
+    return str(getattr(hass.config.units, "temperature_unit", "°C"))
+
+
+def _entity_area_id(hass: HomeAssistant, entity_id: str) -> str | None:
+    """The entity's own area, falling back to its device's area."""
+    registry = er.async_get(hass)
+    entry = registry.async_get(entity_id)
+    if entry is None:
+        return None
+    if entry.area_id is not None:
+        return entry.area_id
+    if entry.device_id is None:
+        return None
+    device = dr.async_get(hass).async_get(entry.device_id)
+    return device.area_id if device is not None else None
+
+
+def _panel_area_id(hass: HomeAssistant, entry: ConfigEntry) -> str | None:
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (const.DOMAIN, entry.data[const.CONF_DEVICE_ID]),
+        entry.entry_id,
+    )
+    return device.area_id if device is not None else None
+
+
+def _area_name(hass: HomeAssistant, area_id: str | None) -> str | None:
+    if area_id is None:
+        return None
+    area = ar.async_get(hass).async_get_area(area_id)
+    return area.name if area is not None else None
+
+
+def card_subtitle(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    card: cards.CardConfig,
+) -> str:
+    """Resolve a card's subtitle, including the same-room suppression.
+
+    An explicit subtitle (including an empty string) wins. Without one,
+    the entity's area is shown only when it differs from the panel's own
+    area, so a panel in the kitchen does not label kitchen devices
+    "Kitchen".
+    """
+    if card.subtitle is not None:
+        return _text(card.subtitle)
+    if card.entity is None:
+        return ""
+    entity_area = _entity_area_id(hass, card.entity)
+    panel_area = _panel_area_id(hass, entry)
+    if entity_area is None or entity_area == panel_area:
+        return ""
+    return _text(_area_name(hass, entity_area) or "")
+
+
+def card_title(
+    hass: HomeAssistant,
+    card: cards.CardConfig,
+) -> str:
+    """The card heading: explicit title, entity name, or component name."""
+    if card.title is not None and card.title.strip():
+        return _text(card.title)
+    state = hass.states.get(card.entity) if card.entity else None
+    if state is not None:
+        friendly = state.attributes.get("friendly_name")
+        if isinstance(friendly, str) and friendly:
+            return _text(friendly)
+    return cards.CARD_TITLES.get(
+        card.component, card.component.replace("_", " ").title()
+    )
+
+
+def _light_values(state: Any) -> dict[str, Any]:
+    attributes = state.attributes
+    brightness = attributes.get("brightness")
+    on = 0 if state.state in UNAVAILABLE or state.state == "off" else 1
+    if isinstance(brightness, (int, float)) and not isinstance(brightness, bool):
+        value = f"{round(float(brightness) * 100 / 255)}%"
+    elif on:
+        value = "On"
+    else:
+        value = "Off"
+    return {"on": on, "value": value}
+
+
+def _heating_values(hass: HomeAssistant, state: Any) -> dict[str, Any]:
+    attributes = state.attributes
+    if state.entity_id.startswith("climate."):
+        unit = _unit(hass, attributes)
+        current = attributes.get("current_temperature")
+        target = attributes.get("temperature")
+        action = attributes.get("hvac_action")
+        active = state.state == "heat" or action in {"heating", "preheating"}
+        value = (
+            _temperature(current, unit)
+            if current is not None
+            else state.state.replace("_", " ").title()
+        )
+        if target is not None:
+            target_text = f"Target {_temperature(target, unit)}"
+        elif isinstance(action, str) and action:
+            target_text = action.replace("_", " ").title()
+        else:
+            target_text = state.state.replace("_", " ").title()
+        return {
+            "on": 1 if active else 0,
+            "value": value,
+            "target": target_text,
+        }
+
+    unit = attributes.get("unit_of_measurement")
+    if not isinstance(unit, str):
+        unit = ""
+    separator = "" if not unit or unit.startswith("°") else " "
+    return {
+        "on": 0,
+        "value": f"{state.state}{separator}{unit}".strip(),
+        "target": "",
+    }
+
+
+def _cover_values(state: Any) -> dict[str, Any]:
+    attributes = state.attributes
+    position = attributes.get("current_position")
+    if position is None:
+        position = attributes.get("position")
+    moving = state.state in {"opening", "closing"}
+    closed = state.state == "closed" or position == 0
+    value = (
+        f"{int(position)}%"
+        if isinstance(position, (int, float))
+        else state.state.title()
+    )
+    return {
+        "on": 1 if moving else 0,
+        "value": value,
+        "moving": 1 if moving else 0,
+        "closed": 1 if closed else 0,
+    }
+
+
+def card_values(hass: HomeAssistant, card: cards.CardConfig) -> dict[str, Any]:
+    """The values for one card, or a compact unavailable state."""
+    if card.entity is None:
+        return {}
+    state = hass.states.get(card.entity)
+    if state is None:
+        return {"on": 0, "value": "Unavailable"}
+    if card.component == "main_light_card":
+        return _light_values(state)
+    if card.component == "heating_card":
+        return _heating_values(hass, state)
+    if card.component == "blinds_card":
+        return _cover_values(state)
+    return {"on": 1 if state.state in ACTIVE_STATES else 0, "value": state.state}
+
+
+def card_payload(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    card: cards.CardConfig,
+) -> dict[str, Any]:
+    """One card's display payload for the ``cards`` session message."""
+    return {
+        "id": card.id,
+        "title": card_title(hass, card),
+        "subtitle": card_subtitle(hass, entry, card),
+        "values": card_values(hass, card),
+    }
+
+
+def cards_payload(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    selected: list[cards.CardConfig],
+) -> list[dict[str, Any]]:
+    """Format several cards for one push."""
+    return [card_payload(hass, entry, card) for card in selected]

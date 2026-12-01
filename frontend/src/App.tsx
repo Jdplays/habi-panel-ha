@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   errorMessage,
+  fetchAreaRegistry,
+  fetchDeviceRegistry,
+  fetchEntityRegistry,
   fetchLayout,
   fetchPanels,
   fetchRegistry,
@@ -30,8 +33,12 @@ import {
   validateDraft,
 } from "./model";
 import type {
+  AreaRegistryEntry,
+  DeviceRegistryEntry,
   DraftInstance,
   DraftScreen,
+  EntityInfo,
+  EntityRegistryEntry,
   Hass,
   LayoutDocument,
   LayoutGetResult,
@@ -40,6 +47,8 @@ import type {
   Rect,
   Registry,
 } from "./types";
+
+const DOMAIN = "habi_panel";
 
 interface Notice {
   kind: "ok" | "warn" | "error";
@@ -70,6 +79,9 @@ export function App({ hass }: { hass?: Hass }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [entityRegistry, setEntityRegistry] = useState<EntityRegistryEntry[]>([]);
+  const [deviceRegistry, setDeviceRegistry] = useState<DeviceRegistryEntry[]>([]);
+  const [areaRegistry, setAreaRegistry] = useState<AreaRegistryEntry[]>([]);
   const [zoom, setZoom] = useState(() => {
     const width = typeof window === "undefined" ? 1280 : window.innerWidth;
     const fitted = Math.round(((width - 120) / 720) * 20) / 20;
@@ -93,6 +105,75 @@ export function App({ hass }: { hass?: Hass }) {
   }, [entryId]);
 
   const panel = panels.find((item) => item.entry_id === entryId) ?? null;
+  const areaNames = useMemo(
+    () => new Map(areaRegistry.map((area) => [area.area_id, area.name])),
+    [areaRegistry],
+  );
+  const devicesById = useMemo(
+    () => new Map(deviceRegistry.map((device) => [device.id, device])),
+    [deviceRegistry],
+  );
+  const entities = useMemo<EntityInfo[]>(() => {
+    const rows: Array<{
+      entity_id: string;
+      area_id: string | null;
+      device_id: string | null;
+      name: string | null;
+      original_name: string | null;
+      disabled: boolean;
+    }> =
+      entityRegistry.length > 0
+        ? entityRegistry.map((entry) => ({
+            entity_id: entry.entity_id,
+            area_id: entry.area_id ?? null,
+            device_id: entry.device_id ?? null,
+            name: entry.name ?? null,
+            original_name: entry.original_name ?? null,
+            disabled: Boolean(entry.disabled_by || entry.hidden_by),
+          }))
+        : Object.keys(hass?.states ?? {}).map((entity_id) => ({
+            entity_id,
+            area_id: null,
+            device_id: null,
+            name: null,
+            original_name: null,
+            disabled: false,
+          }));
+    return rows
+      .filter((row) => !row.disabled && row.entity_id.includes("."))
+      .map((row) => {
+        const state = hass?.states?.[row.entity_id];
+        const device = row.device_id ? devicesById.get(row.device_id) : undefined;
+        const areaId = row.area_id ?? device?.area_id ?? null;
+        const friendly = state?.attributes?.friendly_name;
+        const name =
+          (typeof friendly === "string" && friendly) ||
+          row.name ||
+          row.original_name ||
+          row.entity_id;
+        return {
+          entity_id: row.entity_id,
+          name,
+          domain: row.entity_id.split(".", 1)[0],
+          state: state?.state ?? "unavailable",
+          area_id: areaId,
+          area_name: areaId ? (areaNames.get(areaId) ?? null) : null,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [areaNames, devicesById, entityRegistry, hass?.states]);
+  const panelAreaId = useMemo(() => {
+    if (!panel?.device_id) {
+      return null;
+    }
+    const device = deviceRegistry.find((candidate) =>
+      candidate.identifiers?.some(
+        ([domain, identifier]) =>
+          domain === DOMAIN && identifier === panel.device_id,
+      ),
+    );
+    return device?.area_id ?? null;
+  }, [deviceRegistry, panel?.device_id]);
   const activeScreen =
     screens.find((screen) => screen.key === activeKey) ?? screens[0] ?? null;
   const selectedInstance =
@@ -160,11 +241,20 @@ export function App({ hass }: { hass?: Hass }) {
     void (async () => {
       try {
         const cachedRegistry = registryRef.current;
-        const [panelResult, registryResult] = await Promise.all([
+        const [
+          panelResult,
+          registryResult,
+          entityRows,
+          deviceRows,
+          areaRows,
+        ] = await Promise.all([
           fetchPanels(client),
           cachedRegistry
             ? Promise.resolve(cachedRegistry)
             : fetchRegistry(client),
+          fetchEntityRegistry(client).catch(() => []),
+          fetchDeviceRegistry(client).catch(() => []),
+          fetchAreaRegistry(client).catch(() => []),
         ]);
         if (cancelled) {
           return;
@@ -172,6 +262,9 @@ export function App({ hass }: { hass?: Hass }) {
         registryRef.current = registryResult;
         setRegistry(registryResult);
         setPanels(panelResult.entries);
+        setEntityRegistry(entityRows);
+        setDeviceRegistry(deviceRows);
+        setAreaRegistry(areaRows);
         const target =
           entryRef.current ?? panelResult.entries[0]?.entry_id ?? null;
         entryRef.current = target;
@@ -274,6 +367,18 @@ export function App({ hass }: { hass?: Hass }) {
           }
           return { ...instance, bindings };
         }),
+      }));
+    },
+    [mutateActive],
+  );
+
+  const updateCard = useCallback(
+    (key: string, patch: Partial<DraftInstance>) => {
+      mutateActive((screen) => ({
+        ...screen,
+        instances: screen.instances.map((instance) =>
+          instance.key === key ? { ...instance, ...patch } : instance,
+        ),
       }));
     },
     [mutateActive],
@@ -821,6 +926,8 @@ export function App({ hass }: { hass?: Hass }) {
             <Canvas
               registry={registry}
               instances={activeScreen.instances}
+              entities={entities}
+              panelAreaId={panelAreaId}
               selectedKey={selectedKey}
               overlapKeys={overlapKeys}
               zoom={zoom}
@@ -838,8 +945,11 @@ export function App({ hass }: { hass?: Hass }) {
             instance={selectedInstance}
             component={selectedComponent}
             screens={screens}
+            entities={entities}
+            panelAreaId={panelAreaId}
             overlaps={selectedKey !== null && overlapKeys.has(selectedKey)}
             onUpdate={updateInstance}
+            onCardChange={updateCard}
             onBinding={updateBinding}
             onDelete={deleteInstance}
             onDuplicate={duplicateInstance}

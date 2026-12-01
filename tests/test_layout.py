@@ -117,7 +117,7 @@ def _document(*, device: str = DEVICE_ID, **overrides: object) -> dict[str, obje
 
 def test_vendored_registry_loads() -> None:
     registry = load_registry()
-    assert registry.version == "0.2.0"
+    assert registry.version == "0.3.0"
     assert registry.component("context_header") is not None
     assert registry.subject("brightness") is not None
     assert registry.component("context_header").pinned is True
@@ -280,3 +280,68 @@ async def test_layout_store_roundtrip(
 
     await store.async_remove(entry_id)
     assert await store.async_load(entry_id) is None
+
+
+def _card_with(**overrides: object) -> dict[str, object]:
+    return _card(**{"id": "card_light", **overrides})
+
+
+def test_accepts_card_metadata() -> None:
+    document = _document()
+    document["screens"][0]["instances"][1] = _card_with(
+        entity="light.kitchen",
+        title="Kitchen lights",
+        subtitle="",
+        action="toggle",
+    )
+    layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"id": None, "entity": "light.kitchen"}, "card fields require an id"),
+        ({"entity": "sensor.temperature"}, "expects"),
+        ({"action": "explode"}, "expected one of"),
+        ({"entity": None, "action": "toggle"}, "requires an entity"),
+        ({"action": "navigate"}, "required for a navigate action"),
+        ({"action_target": "rooms"}, "only valid for a navigate action"),
+        ({"title": "x" * (const.MAX_CARD_TEXT + 1)}, "longer than"),
+        ({"id": "bad id"}, "use only letters"),
+    ],
+)
+def test_rejects_bad_card_metadata(changes: dict[str, object], message: str) -> None:
+    document = _document()
+    instance = _card_with(entity="light.kitchen")
+    instance.update(changes)
+    document["screens"][0]["instances"][1] = instance
+    with pytest.raises(layout.LayoutError, match=message):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_rejects_navigate_to_unknown_screen() -> None:
+    document = _document()
+    document["screens"][0]["instances"][1] = _card_with(
+        action="navigate", action_target="missing"
+    )
+    with pytest.raises(layout.LayoutError, match="unknown screen"):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_rejects_duplicate_card_ids() -> None:
+    document = _document()
+    document["screens"][0]["instances"][1] = _card_with(entity="light.kitchen")
+    document["screens"][0]["instances"].append(
+        _card_with(x=24, y=364, h=120, entity="light.kitchen")
+    )
+    with pytest.raises(layout.LayoutError, match="duplicate card id"):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_rejects_service_action_on_a_sensor() -> None:
+    document = _document()
+    document["screens"][0]["instances"][1] = _card_with(
+        entity="sensor.temperature", action="toggle"
+    )
+    with pytest.raises(layout.LayoutError):
+        layout.validate_document(document, _registry(), DEVICE_ID)

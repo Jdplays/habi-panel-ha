@@ -58,6 +58,9 @@ MAX_LAYOUT_BYTES: Final = 16 * 1024
 PANEL_WIDTH: Final = 720
 PANEL_HEIGHT: Final = 720
 LAYOUT_STORAGE_VERSION: Final = 1
+MAX_CARD_ID: Final = 32
+MAX_CARD_TEXT: Final = 48
+MAX_ENTITY_ID: Final = 128
 
 # Services and the admin WebSocket surface that edit layouts. The panel
 # session commands above stay system-user-only; these are for Home
@@ -101,7 +104,9 @@ TYPE_HELLO: Final = "habi_panel/hello"
 TYPE_STATUS: Final = "habi_panel/status"
 TYPE_UNPAIR: Final = "habi_panel/unpair"
 TYPE_BOOTSTRAP: Final = "habi_panel/bootstrap"
-TYPE_STATE: Final = "habi_panel/state"  # HA -> panel delta
+TYPE_STATE: Final = "habi_panel/state"  # HA -> panel relay delta
+TYPE_CARDS: Final = "habi_panel/cards"  # HA -> panel card values
+TYPE_ACTION: Final = "habi_panel/action"  # panel -> HA simple action
 TYPE_RELAY_STATE: Final = "habi_panel/relay_state"  # panel -> HA report
 TYPE_MEDIA: Final = "habi_panel/media"  # later
 
@@ -127,6 +132,9 @@ ERR_RELAY_COUNT_MISMATCH: Final = "relay_count_mismatch"
 # The panel's compiled component set differs from the vendored registry;
 # a layout authored here cannot be validated for it, so nothing is pushed.
 ERR_REGISTRY_MISMATCH: Final = "registry_mismatch"
+
+# An action named a card id that is not in the stored document.
+ERR_UNKNOWN_CARD: Final = "unknown_card"
 
 # ---------------------------------------------------------------------------
 # Pairing.

@@ -29,6 +29,7 @@ import asyncio
 import datetime as dt
 import functools
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -36,13 +37,14 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import __version__ as HA_VERSION
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
-from . import const, layout, pairing
+from . import cards, const, layout, pairing, state
 from .registry import Registry, load_registry
 
 _LOGGER = logging.getLogger(__name__)
@@ -100,6 +102,12 @@ RELAY_STATE_SCHEMA: Any = {
 
 UNPAIR_SCHEMA: Any = {vol.Required("type"): const.TYPE_UNPAIR}
 
+CARD_ACTION_SCHEMA: Any = {
+    vol.Required("type"): const.TYPE_ACTION,
+    vol.Required("card"): cv.string,
+    vol.Required("action"): vol.In(sorted(cards.SERVICE_ACTIONS)),
+}
+
 
 @websocket_api.ws_require_user(only_system_user=True)
 @websocket_api.websocket_command(HELLO_SCHEMA)
@@ -141,6 +149,19 @@ async def ws_relay_state(
 
 
 @websocket_api.ws_require_user(only_system_user=True)
+@websocket_api.websocket_command(CARD_ACTION_SCHEMA)
+@websocket_api.async_response
+async def ws_card_action(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """A card tap asks Home Assistant to operate its configured entity."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    await manager.handle_card_action(hass, connection, msg)
+
+
+@websocket_api.ws_require_user(only_system_user=True)
 @websocket_api.websocket_command(UNPAIR_SCHEMA)
 @websocket_api.async_response
 async def ws_unpair(
@@ -168,6 +189,7 @@ async def async_register_session_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_hello)
     websocket_api.async_register_command(hass, ws_status)
     websocket_api.async_register_command(hass, ws_relay_state)
+    websocket_api.async_register_command(hass, ws_card_action)
     websocket_api.async_register_command(hass, ws_unpair)
 
 
@@ -232,6 +254,11 @@ class SessionManager:
         # the entity keeps its last known value (shown unavailable while
         # offline) and the panel's post-hello report corrects it.
         self._relay_states: dict[str, list[bool]] = {}
+        # Per-panel card metadata and entity subscriptions. The layout
+        # document is the source of truth; these caches are rebuilt on
+        # connect/save/reset.
+        self._card_configs: dict[str, dict[str, cards.CardConfig]] = {}
+        self._card_unsub: dict[str, Callable[[], None]] = {}
 
     # -- relay state ----------------------------------------------------
 
@@ -356,6 +383,10 @@ class SessionManager:
             layout.validate_document(candidate, self.registry, device_id)
             await self.layout_store.async_save(entry.entry_id, candidate)
             pushed = await self._async_push_layout(entry, candidate)
+            if pushed:
+                self.configure_cards(entry, candidate)
+            else:
+                self.unload_cards(entry.entry_id)
             self._notify_layout_updated(entry.entry_id)
             return candidate, pushed
 
@@ -373,6 +404,7 @@ class SessionManager:
         pushed = session is not None
         if session is not None:
             session.connection.send_message(layout.encode_reset())
+        self.unload_cards(entry.entry_id)
         self._notify_layout_updated(entry.entry_id)
         return pushed
 
@@ -424,6 +456,130 @@ class SessionManager:
             return False
         session.connection.send_message(layout.encode_bootstrap(document))
         return True
+
+    # -- Home Assistant-owned card data ---------------------------------
+
+    def configure_cards(
+        self, entry: ConfigEntry, document: dict[str, Any] | None
+    ) -> None:
+        """(Re)build entity subscriptions and push the current card values."""
+        self.unload_cards(entry.entry_id)
+        configs = cards.collect_cards(document)
+        if not configs:
+            return
+
+        self._card_configs[entry.entry_id] = {card.id: card for card in configs}
+        entities = sorted({card.entity for card in configs if card.entity})
+        if entities:
+            self._card_unsub[entry.entry_id] = async_track_state_change_event(
+                self.hass,
+                entities,
+                functools.partial(self._handle_card_entity_change, entry.entry_id),
+            )
+        self._send_card_snapshot(entry)
+
+    def unload_cards(self, entry_id: str) -> None:
+        """Stop tracking entities for a panel and forget its card map."""
+        unsubscribe = self._card_unsub.pop(entry_id, None)
+        if unsubscribe is not None:
+            unsubscribe()
+        self._card_configs.pop(entry_id, None)
+
+    def _send_cards(self, entry: ConfigEntry, payload: list[dict[str, Any]]) -> bool:
+        """Push card values to a live panel."""
+        session = self.session_for_entry(entry.entry_id)
+        if session is None or not payload:
+            return False
+        session.connection.send_message({"type": const.TYPE_CARDS, "cards": payload})
+        return True
+
+    def _send_card_snapshot(self, entry: ConfigEntry) -> bool:
+        configs = list(self._card_configs.get(entry.entry_id, {}).values())
+        if not configs:
+            return False
+        return self._send_cards(
+            entry,
+            state.cards_payload(self.hass, entry, configs),
+        )
+
+    @callback
+    def _handle_card_entity_change(self, entry_id: str, event: Any) -> None:
+        """One mapped entity changed: push the affected cards."""
+        session = self.session_for_entry(entry_id)
+        if session is None:
+            return
+        entity_id = event.data.get("entity_id")
+        configs = [
+            card
+            for card in self._card_configs.get(entry_id, {}).values()
+            if card.entity == entity_id
+        ]
+        if not configs:
+            return
+        self._send_cards(
+            session.entry,
+            state.cards_payload(self.hass, session.entry, configs),
+        )
+
+    async def handle_card_action(
+        self,
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        """Operate the entity configured for a card, after checking the layout."""
+        session = self.session_for_connection(connection)
+        if session is None:
+            connection.send_error(
+                msg["id"],
+                const.ERR_PROTOCOL_ORDER,
+                "The panel must send hello before an action",
+            )
+            return
+
+        card_id = msg["card"]
+        action = msg["action"]
+        card = self._card_configs.get(session.entry.entry_id, {}).get(card_id)
+        if card is None:
+            document = await self.layout_store.async_load(session.entry.entry_id)
+            card = cards.cards_by_id(document).get(card_id)
+        if card is None:
+            connection.send_error(
+                msg["id"],
+                const.ERR_UNKNOWN_CARD,
+                f"Unknown card {card_id!r}",
+            )
+            return
+        if action != card.action:
+            connection.send_error(
+                msg["id"],
+                websocket_api.const.ERR_INVALID_FORMAT,
+                f"Card {card_id!r} is configured for {card.action!r}",
+            )
+            return
+        service = cards.action_service(action)
+        if service is None or card.entity is None:
+            connection.send_error(
+                msg["id"],
+                websocket_api.const.ERR_INVALID_FORMAT,
+                f"Card {card_id!r} has no service action",
+            )
+            return
+        try:
+            await hass.services.async_call(
+                "homeassistant",
+                service,
+                {"entity_id": card.entity},
+                blocking=True,
+            )
+        except HomeAssistantError as err:
+            connection.send_error(
+                msg["id"],
+                websocket_api.const.ERR_NOT_ALLOWED,
+                str(err),
+            )
+            return
+        connection.send_result(msg["id"])
 
     # -- lookups used by tests and later phases -------------------------
 
@@ -527,7 +683,13 @@ class SessionManager:
         # authoritative relay_state report. The layout (if HA has one)
         # follows in the same post-hello window.
         async_dispatcher_send(self.hass, relay_signal(entry.entry_id))
-        await self._async_send_bootstrap(entry, session)
+        bootstrapped = await self._async_send_bootstrap(entry, session)
+        if bootstrapped:
+            self.configure_cards(
+                entry, await self.layout_store.async_load(entry.entry_id)
+            )
+        else:
+            self.unload_cards(entry.entry_id)
         self._notify_layout_updated(entry.entry_id)
 
     async def handle_status(
@@ -598,6 +760,7 @@ class SessionManager:
         session = self._sessions.get(entry_id)
         if session is not None and session.connection is connection:
             self._sessions.pop(entry_id, None)
+            self.unload_cards(entry_id)
             # Entities go unavailable; they keep their last known state.
             async_dispatcher_send(self.hass, relay_signal(entry_id))
             self._notify_layout_updated(entry_id)
@@ -607,3 +770,4 @@ class SessionManager:
         self._sessions.pop(entry.entry_id, None)
         self._relay_states.pop(entry.entry_id, None)
         self._layout_locks.pop(entry.entry_id, None)
+        self.unload_cards(entry.entry_id)

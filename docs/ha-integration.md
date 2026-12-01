@@ -1,16 +1,15 @@
 # Home Assistant side (design)
 
-Status: phases 1–4 implemented: pairing, session skeleton, the relay
-half of live state, registry pinning, document validation and storage,
-bootstrap on connect, save/reset services and admin WebSocket commands,
-and the WYSIWYG editor page (canvas, palette, move/resize/snap, bindings,
-publish, reset, duplicates and presets). The remaining HA-owned state
-channels (lights, climate, blinds, weather, notices, timers) are the
-plan. The editor's live preview currently uses the web renderer; the
-LVGL WASM renderer is a follow-up. This document covers everything that
-runs on the Home Assistant side: the custom integration and the
-WYSIWYG layout editor it ships. The firmware on the panel lives in the
-sibling repo **habi-panel** (`docs/panel-firmware.md`).
+Status: phases 1–4 implemented, plus per-card live data for the home
+cards: relay state, layout authoring and delivery, the WYSIWYG editor,
+and entity-backed lights, climate, and covers with titles, area-aware
+subtitles, and tap actions. The remaining HA-owned channels (weather,
+notices, timers, and the richer light layers) are the plan. The editor's
+live preview currently uses the web renderer; the LVGL WASM renderer is
+a follow-up. This document covers everything that runs on the Home
+Assistant side: the custom integration and the WYSIWYG layout editor it
+ships. The firmware on the panel lives in the sibling repo
+**habi-panel** (`docs/panel-firmware.md`).
 
 The two sides share two contracts: the WebSocket session protocol and
 the layout document. This document is canonical for the document format;
@@ -52,6 +51,7 @@ habi-ha/
     ├── switch.py          # panel-advertised relay switches (live state)
     ├── layout.py          # document codec: validation, checksum, revision,
     │                      #   registry checks
+    ├── cards.py           # per-card entity/title/action metadata
     ├── layout_api.py      # admin WS commands for the editor page
     ├── registry.py        # loader for the vendored component registry
     ├── services.py        # admin save/get/reset layout services
@@ -112,11 +112,13 @@ Sequence:
    Home Assistant is down.
 3. **Live state.** Two directions. For panel-owned channels the panel
    sends a compact report (today `relay_state`) after `hello` and after
-   every local action. For Home Assistant-owned channels, mapped
-   entity changes become compact deltas (`state`, HA → panel). A state
-   change made in Home Assistant on a panel-owned channel is sent as a
-   delta too; the panel applies it to the hardware and reports the
-   result.
+   every local action. For Home Assistant-owned channels, entity changes
+   become compact `cards` messages (HA → panel) with each placed card's
+   title, subtitle, and display values. A card tap comes back as an
+   `action` message; HA checks it against the stored layout and operates
+   the card's configured entity. A state change made in Home Assistant on
+   a panel-owned channel is sent as a relay delta too; the panel applies
+   it to the hardware and reports the result.
 4. **Media (later, HA → panel).** Binary frames: stream id, sequence
    number, codec, JPEG payload. The server chooses size/rate/quality;
    the panel stays a dumb decoder (panel document).
@@ -283,17 +285,58 @@ There are two kinds of channel:
 - **Panel-owned hardware.** The panel advertises it (today the two
   relays) and is the source of truth for its state. Home Assistant
   creates matching entities (one `switch` per relay) and sends deltas
-  only when those entities are operated. This is the phase-2 path
-  implemented today.
-- **Home Assistant-owned data.** The panel's richer data model
-  (light layers per room, climate, blinds, weather, notices, timers) is
-  fed from HA entities in later phases. The config flow/options map HA
-  entities onto those channels. Mapping is optional per channel:
-  unmapped channels keep their panel-local behaviour.
+  only when those entities are operated.
+- **Home Assistant-owned card data.** Each placed home card may carry an
+  entity in the layout document. `state.py` subscribes to those
+  entities, formats component-appropriate values, and pushes them as
+  `cards` messages.
 
-- HA entity change → `state.py` formats a compact delta for the mapped
-  channel → session push. The panel-owned hardware path uses
-  `relay_state` reports in the other direction instead.
+Card mapping is per card, not global: a panel can show several lights,
+covers, or climate cards. `main_light_card` accepts `light`, `switch`,
+`input_boolean`, and `fan`; `heating_card` accepts `climate` and
+`sensor`; `blinds_card` accepts `cover`. Unmapped cards keep their
+subject bindings and the firmware's demo values.
+
+### Titles, subtitles, and areas
+
+A card's title is explicit in the layout, falling back to the entity's
+friendly name and then the component name. Its subtitle is:
+
+- the explicit `subtitle` string when the document supplies one
+  (including `""`, which hides it);
+- otherwise the entity's area name, but **only when that area differs
+  from the panel device's own area**. A panel in the kitchen therefore
+  does not label kitchen devices "Kitchen".
+
+The panel's area is the ordinary Home Assistant device area.
+
+### Card values
+
+The integration formats what the current components draw:
+
+- light/switch: on state and brightness (`50%`, or `On`/`Off`);
+- climate: current temperature and target/action text; sensor:
+  state and unit;
+- cover: position, moving, and closed state.
+
+The `cards` payload carries each card's stable `id`, `title`,
+`subtitle`, and a small `values` object. Values are pushed after the
+layout bootstrap and whenever a mapped entity changes.
+
+### Actions
+
+A card's tap action is one of `none`, `toggle`, `turn_on`, `turn_off`,
+or `navigate` (to another layout screen). Service actions are executed
+server-side with `homeassistant.toggle`/`turn_on`/`turn_off` on the
+card's entity. The panel sends `{"type":"habi_panel/action","card":
+"<id>","action":"toggle"}`; HA looks the card up in the stored document,
+checks that the action matches, and only then calls the service. A
+compromised panel can therefore only run the actions an admin already
+published. `navigate` is handled locally on the panel.
+
+- HA entity change → `state.py` formats compact per-card values →
+  `cards` push. The panel-owned hardware path uses `relay_state` reports
+  in the other direction instead.
 
 ## The layout document (canonical format)
 
@@ -309,10 +352,12 @@ JSON, one document per panel:
       "id": "home",
       "instances": [
         { "component": "context_header", "pinned": true },
-        { "component": "main_light_card", "x": 24, "y": 196, "w": 672, "h": 148,
-          "bindings": { "on": "lights_on", "brightness": "brightness" } },
-        { "component": "blinds_card", "x": 364, "y": 364, "w": 332, "h": 244,
-          "bindings": { "position": "blind_position", "moving": "blind_moving" } },
+        { "component": "main_light_card", "id": "card_kitchen_lights",
+          "entity": "light.kitchen", "title": "Kitchen lights",
+          "action": "toggle", "x": 24, "y": 196, "w": 672, "h": 148 },
+        { "component": "blinds_card", "id": "card_living_blinds",
+          "entity": "cover.living_blinds", "subtitle": "",
+          "action": "toggle", "x": 364, "y": 364, "w": 332, "h": 244 },
         { "component": "navigation_dock", "pinned": true }
       ]
     },
@@ -351,6 +396,15 @@ apply and is authoritative):
   the registry's `subjects` (derived from `globals.xml`), with matching
   int/string/float types. The data model is fixed — a document can
   rewire, not invent.
+- Entity cards may add `id` (stable, unique per panel), `entity`,
+  `title`, `subtitle`, `action`, and `action_target`. `id` is required
+  when any of the other card fields appear. `entity` must be
+  `domain.object_id`; its domain must be accepted by that component.
+  `title`/`subtitle` are at most 48 characters; an explicit empty
+  subtitle hides it. `action` is `none`, `toggle`, `turn_on`,
+  `turn_off`, or `navigate`; service actions require a controllable
+  entity, and `navigate` requires an existing screen id in
+  `action_target`.
 - The document has no `checksum` member. HA hashes the UTF-8 bytes of
   `layout` as sent; the panel hashes the same bytes off the wire. No
   canonical-JSON encoding is required on either side.
@@ -551,10 +605,12 @@ UX:
 - Select, drag, and resize instances; snap to an 8 px grid and to screen
   edges; overlaps flagged. Pinned chrome renders as locked bands at top
   and bottom.
-- Selecting an instance shows a binding panel: one row per declared
-  slot, each a dropdown over the registry's `subjects` (derived from
-  `globals.xml`) of matching type. The list is finite because the data
-  model is fixed.
+- Selecting an instance shows its **Card content**: an entity picker
+  limited to the component's domains, title, subtitle mode (auto room /
+  hidden / custom), and a tap action. Auto room subtitles hide when the
+  entity is in the panel device's own area. The panel below it shows one
+  binding row per declared slot for unmapped cards; the subject list is
+  finite because the data model is fixed.
 - **Live preview:** the canvas renders the *actual* LVGL components via
   the project's exported `lved-runtime` WASM build, so the preview is the
   real thing, including fonts and bindings. The fallback is a plain web
@@ -618,16 +674,20 @@ contract.
   slots the panel's own registry declares — they cannot add widgets,
   fonts, callbacks, or data channels, so they cannot escalate into code
   execution or memory exhaustion on the panel.
+- Card actions are not commands from the panel: HA looks the card id up
+  in the stored document and runs only the action and entity an admin
+  published. The panel can request `toggle`, `turn_on`, or `turn_off`
+  for that card, never an arbitrary service.
 
 ## Phases (HA side)
 
 1. **Pairing and session skeleton:** config flow, pairing endpoint,
    token issuance, session with auth/identity check, status tracking.
-2. **Live state:** entity mapping in the config flow, state deltas. —
-   *Relay half done:* capability advertisement, panel-owned
-   `relay_state` reports, switch entities, HA→panel state deltas, and
-   availability. The remaining HA-owned channels (lights, climate,
-   blinds, weather, notices, timers) and their mapping UI are still to
+2. **Live state:** entity mapping, state deltas. — *Done for the home
+   cards:* capability advertisement, panel-owned `relay_state` reports,
+   switch entities, relay deltas, per-card entity mapping, live light/
+   climate/cover values, area-aware subtitles, and simple tap actions.
+   Weather, notices, timers, and the richer light layers are still to
    come.
 3. **Layout:** registry export (firmware repo) and its vendored snapshot
    here, document format, validation, initial export from

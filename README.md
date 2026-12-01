@@ -32,11 +32,17 @@ admin WebSocket commands save and push a layout.
 The WYSIWYG editor is available at **Panel layout** in the sidebar
 (admin-only). It composes the panel's screens on a 720×720 canvas:
 drag, resize, snap, and flag overlaps; pick components from the palette;
-edit binding dropdowns; manage screens; and publish. It shows the
-revision the panel last applied, supports reset-to-default, duplicates,
-and a home-card preset. The editor uses a registry-driven web preview
-today; the real LVGL WASM preview is a follow-up. Entity state for the
-richer panel UI remains a later phase.
+configure each card's entity, title, area-aware subtitle, and tap action;
+manage screens; and publish. It shows the revision the panel last
+applied, supports reset-to-default, duplicates, and a home-card preset.
+The editor uses a registry-driven web preview today; the real LVGL WASM
+preview is a follow-up.
+
+The home cards are now backed by Home Assistant entities: light/switch
+cards show on state and brightness, climate and temperature-sensor cards
+show current and target values, and cover cards show position and
+movement. Card taps can toggle, turn on/off, or navigate. Weather,
+notices, timers, and the richer light layers remain later phases.
 
 Relay names, icons, areas and visibility use Home Assistant's standard
 entity settings (**Settings → Devices & services → Entities**).

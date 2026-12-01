@@ -18,12 +18,29 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from . import const
+from . import cards, const
 from .registry import Registry
 
 TOP_LEVEL_KEYS = frozenset({"schema_version", "revision", "device", "screens"})
 SCREEN_KEYS = frozenset({"id", "instances"})
-INSTANCE_KEYS = frozenset({"component", "pinned", "x", "y", "w", "h", "bindings"})
+INSTANCE_KEYS = frozenset(
+    {
+        "component",
+        "pinned",
+        "x",
+        "y",
+        "w",
+        "h",
+        "bindings",
+        "id",
+        "entity",
+        "title",
+        "subtitle",
+        "action",
+        "action_target",
+    }
+)
+CARD_KEYS = frozenset({"id", "entity", "title", "subtitle", "action", "action_target"})
 MAX_SCREEN_ID = 32
 
 
@@ -51,6 +68,14 @@ def _int(value: Any, path: str) -> int:
     return value
 
 
+def _card_text(value: Any, path: str) -> str:
+    if not isinstance(value, str):
+        _fail(path, "expected a string")
+    if len(value) > const.MAX_CARD_TEXT:
+        _fail(path, f"longer than {const.MAX_CARD_TEXT} characters")
+    return value
+
+
 def _check_keys(mapping: dict[str, Any], allowed: frozenset[str], path: str) -> None:
     unknown = set(mapping) - allowed
     if unknown:
@@ -75,7 +100,82 @@ def _check_size_pair(
         )
 
 
-def _validate_instance(instance: Any, registry: Registry, path: str) -> None:
+def _validate_card_fields(
+    instance: dict[str, Any],
+    component: str,
+    path: str,
+    screen_ids: set[str],
+) -> None:
+    """Validate the editor-managed card metadata."""
+    present = CARD_KEYS & instance.keys()
+    if not present:
+        return
+
+    card_id = instance.get("id")
+    if card_id is None:
+        _fail(path, "card fields require an id")
+    card_id = _string(card_id, f"{path}.id")
+    if len(card_id) > const.MAX_CARD_ID:
+        _fail(f"{path}.id", f"longer than {const.MAX_CARD_ID} characters")
+    if not card_id.replace("_", "").replace("-", "").isalnum():
+        _fail(f"{path}.id", "use only letters, digits, '_' or '-'")
+
+    supported = cards.card_supports_entity(component)
+    if not supported:
+        _fail(f"{path}.id", f"{component!r} does not support card data")
+    domains = cards.ENTITY_DOMAINS[component]
+
+    entity = instance.get("entity")
+    if entity is not None:
+        entity = _string(entity, f"{path}.entity")
+        if len(entity) > const.MAX_ENTITY_ID:
+            _fail(f"{path}.entity", f"longer than {const.MAX_ENTITY_ID} characters")
+        if not cards.ENTITY_ID.match(entity):
+            _fail(f"{path}.entity", "expected a Home Assistant entity id")
+        domain = entity.split(".", 1)[0]
+        if domain not in domains:
+            _fail(
+                f"{path}.entity",
+                f"{component!r} expects {' or '.join(sorted(domains))}",
+            )
+
+    for key in ("title", "subtitle"):
+        if key in instance:
+            _card_text(instance[key], f"{path}.{key}")
+
+    action = instance.get("action", "none")
+    if not isinstance(action, str) or action not in cards.CARD_ACTIONS:
+        _fail(
+            f"{path}.action",
+            f"expected one of {sorted(cards.CARD_ACTIONS)}",
+        )
+    if action in cards.SERVICE_ACTIONS:
+        if entity is None:
+            _fail(f"{path}.action", f"{action!r} requires an entity")
+        domain = entity.split(".", 1)[0]
+        if domain not in cards.CONTROL_DOMAINS:
+            _fail(
+                f"{path}.action",
+                f"{action!r} cannot control a {domain} entity",
+            )
+
+    target = instance.get("action_target")
+    if action == "navigate":
+        if target is None:
+            _fail(f"{path}.action_target", "required for a navigate action")
+        target = _string(target, f"{path}.action_target")
+        if target not in screen_ids:
+            _fail(f"{path}.action_target", f"unknown screen {target!r}")
+    elif target is not None:
+        _fail(f"{path}.action_target", "only valid for a navigate action")
+
+
+def _validate_instance(
+    instance: Any,
+    registry: Registry,
+    path: str,
+    screen_ids: set[str],
+) -> None:
     if not isinstance(instance, dict):
         _fail(path, "expected an object")
     _check_keys(instance, INSTANCE_KEYS, path)
@@ -119,6 +219,8 @@ def _validate_instance(instance: Any, registry: Registry, path: str) -> None:
             f"{path}.size",
         )
 
+    _validate_card_fields(instance, component.name, path, screen_ids)
+
     bindings = instance.get("bindings", {})
     if not isinstance(bindings, dict):
         _fail(f"{path}.bindings", "expected an object")
@@ -143,7 +245,12 @@ def _validate_instance(instance: Any, registry: Registry, path: str) -> None:
             )
 
 
-def _validate_screen(screen: Any, registry: Registry, path: str) -> None:
+def _validate_screen(
+    screen: Any,
+    registry: Registry,
+    path: str,
+    screen_ids: set[str],
+) -> None:
     if not isinstance(screen, dict):
         _fail(path, "expected an object")
     _check_keys(screen, SCREEN_KEYS, path)
@@ -161,7 +268,12 @@ def _validate_screen(screen: Any, registry: Registry, path: str) -> None:
             f"more than {const.MAX_LAYOUT_INSTANCES} instances",
         )
     for index, instance in enumerate(instances):
-        _validate_instance(instance, registry, f"{path}.instances[{index}]")
+        _validate_instance(
+            instance,
+            registry,
+            f"{path}.instances[{index}]",
+            screen_ids,
+        )
 
 
 def validate_document(document: Any, registry: Registry, device_id: str) -> None:
@@ -196,11 +308,30 @@ def validate_document(document: Any, registry: Registry, device_id: str) -> None
     seen_ids: set[str] = set()
     for index, screen in enumerate(screens):
         path = f"screens[{index}]"
-        _validate_screen(screen, registry, path)
-        screen_id = screen["id"]
+        if not isinstance(screen, dict):
+            _fail(path, "expected an object")
+        _check_keys(screen, SCREEN_KEYS, path)
+        screen_id = _string(screen.get("id"), f"{path}.id")
+        if len(screen_id) > MAX_SCREEN_ID:
+            _fail(f"{path}.id", f"longer than {MAX_SCREEN_ID} characters")
         if screen_id in seen_ids:
             _fail(f"{path}.id", f"duplicate screen id {screen_id!r}")
         seen_ids.add(screen_id)
+
+    seen_cards: set[str] = set()
+    for index, screen in enumerate(screens):
+        path = f"screens[{index}]"
+        _validate_screen(screen, registry, path, seen_ids)
+        for position, instance in enumerate(screen["instances"]):
+            card_id = instance.get("id")
+            if card_id is None:
+                continue
+            if card_id in seen_cards:
+                _fail(
+                    f"{path}.instances[{position}].id",
+                    f"duplicate card id {card_id!r}",
+                )
+            seen_cards.add(card_id)
 
 
 def encode_document(document: dict[str, Any]) -> bytes:

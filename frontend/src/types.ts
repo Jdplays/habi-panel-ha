@@ -42,9 +42,22 @@ export interface Registry {
   limits: Limits;
 }
 
+export type CardAction =
+  | "none"
+  | "toggle"
+  | "turn_on"
+  | "turn_off"
+  | "navigate";
+
 export interface LayoutInstance {
   component: string;
   pinned?: boolean;
+  id?: string;
+  entity?: string;
+  title?: string;
+  subtitle?: string;
+  action?: CardAction;
+  action_target?: string;
   x?: number;
   y?: number;
   w?: number;
@@ -114,9 +127,47 @@ export interface HassConnection {
   ): Promise<() => void>;
 }
 
+export interface HassState {
+  state: string;
+  attributes: Record<string, unknown>;
+}
+
 export interface Hass {
   connection: HassConnection;
   language?: string;
+  states: Record<string, HassState>;
+}
+
+export interface EntityInfo {
+  entity_id: string;
+  name: string;
+  domain: string;
+  state: string;
+  area_id: string | null;
+  area_name: string | null;
+}
+
+export interface EntityRegistryEntry {
+  entity_id: string;
+  area_id?: string | null;
+  device_id?: string | null;
+  name?: string | null;
+  original_name?: string | null;
+  disabled_by?: string | null;
+  hidden_by?: string | null;
+}
+
+export interface DeviceRegistryEntry {
+  id: string;
+  area_id?: string | null;
+  identifiers?: string[][];
+  name?: string | null;
+  name_by_user?: string | null;
+}
+
+export interface AreaRegistryEntry {
+  area_id: string;
+  name: string;
 }
 
 export interface PanelConfig {

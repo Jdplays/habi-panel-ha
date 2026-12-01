@@ -67,7 +67,7 @@ async def test_registry_command_returns_editor_contract(
     await client.send_json({"id": 1, "type": const.WS_TYPE_REGISTRY_GET})
     result = (await client.receive_json())["result"]
 
-    assert result["registry_version"] == "0.2.0"
+    assert result["registry_version"] == "0.3.0"
     names = {component["name"] for component in result["components"]}
     assert {"main_light_card", "context_header"} <= names
     subjects = {subject["name"]: subject["type"] for subject in result["subjects"]}

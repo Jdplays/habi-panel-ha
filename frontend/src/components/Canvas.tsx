@@ -8,7 +8,13 @@ import {
   instanceRect,
   snap,
 } from "../model";
-import type { ComponentInfo, DraftInstance, Rect, Registry } from "../types";
+import type {
+  ComponentInfo,
+  DraftInstance,
+  EntityInfo,
+  Rect,
+  Registry,
+} from "../types";
 
 type Handle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 
@@ -25,6 +31,8 @@ interface DragState {
 interface CanvasProps {
   registry: Registry;
   instances: DraftInstance[];
+  entities: EntityInfo[];
+  panelAreaId: string | null;
   selectedKey: string | null;
   overlapKeys: Set<string>;
   zoom: number;
@@ -89,6 +97,8 @@ function resizeRect(
 export function Canvas({
   registry,
   instances,
+  entities,
+  panelAreaId,
   selectedKey,
   overlapKeys,
   zoom,
@@ -101,6 +111,10 @@ export function Canvas({
   const [drag, setDrag] = useState<DragState | null>(null);
   const stage = useRef<HTMLDivElement>(null);
   const components = useMemo(() => componentMap(registry), [registry]);
+  const entitiesById = useMemo(
+    () => new Map(entities.map((entity) => [entity.entity_id, entity])),
+    [entities],
+  );
   const chrome = useMemo(() => chromeMetrics(registry), [registry]);
   const contentBottom = registry.limits.panel_height - chrome.bottom;
 
@@ -268,6 +282,21 @@ export function Canvas({
               subtitle: "Placeable component",
               header: component.name,
             };
+            const entity = instance.entity
+              ? entitiesById.get(instance.entity)
+              : undefined;
+            const autoSubtitle =
+              entity?.area_id && entity.area_id !== panelAreaId
+                ? (entity.area_name ?? "")
+                : "";
+            const title =
+              instance.title?.trim() || entity?.name || preview.header;
+            const subtitle =
+              instance.subtitle !== undefined
+                ? instance.subtitle
+                : entity
+                  ? autoSubtitle
+                  : preview.subtitle;
             return (
               <div
                 key={instance.key}
@@ -302,15 +331,32 @@ export function Canvas({
                 <div className="hp-instance-body">
                   <div className="hp-instance-head">
                     <ha-icon icon={component.icon} />
-                    <span>{preview.header}</span>
+                    <span>{title}</span>
                   </div>
-                  <div className="hp-instance-sub">{preview.subtitle}</div>
+                  {subtitle ? (
+                    <div className="hp-instance-sub">{subtitle}</div>
+                  ) : null}
                   <div className="hp-binding-chips">
-                    {Object.entries(instance.bindings ?? {}).map(([slot, subject]) => (
-                      <span className="hp-chip" key={slot}>
-                        <b>{slot}</b> {subject}
-                      </span>
-                    ))}
+                    {entity ? (
+                      <>
+                        <span className="hp-chip">
+                          <b>state</b> {entity.state}
+                        </span>
+                        {instance.action && instance.action !== "none" ? (
+                          <span className="hp-chip">
+                            <b>tap</b> {instance.action.replace("_", " ")}
+                          </span>
+                        ) : null}
+                      </>
+                    ) : (
+                      Object.entries(instance.bindings ?? {}).map(
+                        ([slot, subject]) => (
+                          <span className="hp-chip" key={slot}>
+                            <b>{slot}</b> {subject}
+                          </span>
+                        ),
+                      )
+                    )}
                   </div>
                 </div>
                 {selected

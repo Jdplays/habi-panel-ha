@@ -1,4 +1,7 @@
 import type {
+  AreaRegistryEntry,
+  DeviceRegistryEntry,
+  EntityRegistryEntry,
   Hass,
   LayoutDocument,
   LayoutGetResult,
@@ -23,6 +26,24 @@ export function fetchPanels(hass: Hass): Promise<PanelsResult> {
 export function fetchRegistry(hass: Hass): Promise<Registry> {
   return hass.connection.sendMessagePromise<Registry>({
     type: WS.registry,
+  });
+}
+
+export function fetchEntityRegistry(hass: Hass): Promise<EntityRegistryEntry[]> {
+  return hass.connection.sendMessagePromise<EntityRegistryEntry[]>({
+    type: "config/entity_registry/list",
+  });
+}
+
+export function fetchDeviceRegistry(hass: Hass): Promise<DeviceRegistryEntry[]> {
+  return hass.connection.sendMessagePromise<DeviceRegistryEntry[]>({
+    type: "config/device_registry/list",
+  });
+}
+
+export function fetchAreaRegistry(hass: Hass): Promise<AreaRegistryEntry[]> {
+  return hass.connection.sendMessagePromise<AreaRegistryEntry[]>({
+    type: "config/area_registry/list",
   });
 }
 

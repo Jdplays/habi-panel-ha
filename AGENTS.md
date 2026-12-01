@@ -9,6 +9,8 @@ This repository contains the Home Assistant side of Habi Panel.
   - `config_flow.py` handles UI configuration.
   - `pairing.py` manages panel pairing and credentials.
   - `session.py` implements authenticated WebSocket sessions.
+  - `cards.py` describes the per-card entity/title/action metadata.
+  - `state.py` formats Home Assistant entity values for placed cards.
   - `switch.py` exposes the panel-advertised relays as switches.
   - `editor.py` registers the admin-only frontend panel and serves the editor bundle.
   - `static/` is the committed, built editor bundle; never hand-edit it.

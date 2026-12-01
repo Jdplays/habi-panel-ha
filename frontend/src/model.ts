@@ -11,6 +11,27 @@ import type {
 
 let counter = 0;
 
+export const CARD_ENTITY_DOMAINS: Record<string, string[]> = {
+  main_light_card: ["light", "switch", "input_boolean", "fan"],
+  heating_card: ["climate", "sensor"],
+  blinds_card: ["cover"],
+};
+
+export const CARD_CONTROL_DOMAINS = new Set([
+  "light",
+  "switch",
+  "input_boolean",
+  "fan",
+  "climate",
+  "cover",
+]);
+
+export const CARD_TITLES: Record<string, string> = {
+  main_light_card: "Lights",
+  heating_card: "Heating",
+  blinds_card: "Blinds",
+};
+
 export function uid(prefix: string): string {
   counter += 1;
   const random =
@@ -18,6 +39,26 @@ export function uid(prefix: string): string {
       ? crypto.randomUUID()
       : `${Date.now()}-${counter}`;
   return `${prefix}-${random}`;
+}
+
+export function newCardId(): string {
+  counter += 1;
+  const random =
+    typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID().replace(/-/g, "").slice(0, 12)
+      : `${Date.now().toString(36)}${counter}`;
+  return `card_${random}`;
+}
+
+export function componentSupportsEntity(name: string): boolean {
+  return name in CARD_ENTITY_DOMAINS;
+}
+
+export function entityDomain(entityId: string | undefined): string | null {
+  if (!entityId || !entityId.includes(".")) {
+    return null;
+  }
+  return entityId.split(".", 1)[0];
 }
 
 export function componentMap(registry: Registry): Map<string, ComponentInfo> {
@@ -90,6 +131,7 @@ export function makeInstance(
   return {
     key: uid("instance"),
     component: component.name,
+    ...(componentSupportsEntity(component.name) ? { id: newCardId() } : {}),
     x: Math.round(rect.x),
     y: Math.round(rect.y),
     w: Math.round(rect.w),
@@ -139,13 +181,31 @@ export function fromDocument(
   document: LayoutDocument,
   registry: Registry,
 ): DraftScreen[] {
+  const used = new Set(
+    document.screens.flatMap((screen) =>
+      screen.instances
+        .map((instance) => instance.id)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  );
   return document.screens.map((screen) => ({
     key: uid("screen"),
     id: screen.id,
-    instances: ensurePinned(screen.instances, registry).map((instance) => ({
-      ...instance,
-      key: uid("instance"),
-    })),
+    instances: ensurePinned(screen.instances, registry).map((instance) => {
+      let id = instance.id;
+      if (!instance.pinned && !id && componentSupportsEntity(instance.component)) {
+        id = newCardId();
+        while (used.has(id)) {
+          id = newCardId();
+        }
+        used.add(id);
+      }
+      return {
+        ...instance,
+        ...(id ? { id } : {}),
+        key: uid("instance"),
+      };
+    }),
   }));
 }
 
@@ -188,6 +248,24 @@ export function stripDraft(instance: LayoutInstance): LayoutInstance {
   clean.y = instance.y;
   clean.w = instance.w;
   clean.h = instance.h;
+  if (instance.id !== undefined) {
+    clean.id = instance.id;
+  }
+  if (instance.entity) {
+    clean.entity = instance.entity;
+  }
+  if (instance.title !== undefined) {
+    clean.title = instance.title;
+  }
+  if (instance.subtitle !== undefined) {
+    clean.subtitle = instance.subtitle;
+  }
+  if (instance.action !== undefined) {
+    clean.action = instance.action;
+  }
+  if (instance.action_target !== undefined) {
+    clean.action_target = instance.action_target;
+  }
   if (instance.bindings && Object.keys(instance.bindings).length > 0) {
     clean.bindings = { ...instance.bindings };
   }
@@ -288,6 +366,8 @@ export function validateDraft(
     errors.push(`At most ${registry.limits.max_screens} screens are allowed.`);
   }
   const ids = new Set<string>();
+  const screenIds = new Set(screens.map((screen) => screen.id));
+  const cardIds = new Set<string>();
   const components = componentMap(registry);
   for (const screen of screens) {
     if (!screen.id || screen.id.length > 32) {
@@ -336,6 +416,62 @@ export function validateDraft(
       ) {
         errors.push(`${component.name} is outside its allowed size range.`);
       }
+
+      const hasCard =
+        instance.id !== undefined ||
+        instance.entity !== undefined ||
+        instance.title !== undefined ||
+        instance.subtitle !== undefined ||
+        instance.action !== undefined ||
+        instance.action_target !== undefined;
+      if (hasCard) {
+        if (!componentSupportsEntity(component.name)) {
+          errors.push(`${component.name} does not support card data.`);
+        }
+        if (!instance.id || !/^[a-z0-9_-]+$/i.test(instance.id)) {
+          errors.push(`${component.name} needs a valid card id.`);
+        } else if (instance.id.length > 32) {
+          errors.push(`${component.name} card id is too long.`);
+        } else if (cardIds.has(instance.id)) {
+          errors.push(`Duplicate card id "${instance.id}".`);
+        } else {
+          cardIds.add(instance.id);
+        }
+        const domain = entityDomain(instance.entity);
+        if (instance.entity) {
+          const allowed = CARD_ENTITY_DOMAINS[component.name] ?? [];
+          if (!/^[a-z][a-z0-9_]*\.[a-z0-9_]+$/.test(instance.entity)) {
+            errors.push(`${component.name} has an invalid entity id.`);
+          } else if (!allowed.includes(domain ?? "")) {
+            errors.push(
+              `${component.name} cannot show a ${domain ?? "unknown"} entity.`,
+            );
+          }
+        }
+        if ((instance.title?.length ?? 0) > 48) {
+          errors.push(`${component.name} title is too long.`);
+        }
+        if ((instance.subtitle?.length ?? 0) > 48) {
+          errors.push(`${component.name} subtitle is too long.`);
+        }
+        const action = instance.action ?? "none";
+        if (!["none", "toggle", "turn_on", "turn_off", "navigate"].includes(action)) {
+          errors.push(`${component.name} has an invalid action.`);
+        } else if (action === "navigate") {
+          if (!instance.action_target || !screenIds.has(instance.action_target)) {
+            errors.push(`${component.name} navigates to an unknown screen.`);
+          }
+        } else if (action !== "none") {
+          if (!instance.entity) {
+            errors.push(`${component.name} needs an entity for ${action}.`);
+          } else if (!CARD_CONTROL_DOMAINS.has(domain ?? "")) {
+            errors.push(`${component.name} cannot control a ${domain} entity.`);
+          }
+        } else if (instance.action_target !== undefined) {
+          errors.push(`${component.name} has an action target without navigate.`);
+        }
+      }
+
       for (const [slot, subject] of Object.entries(instance.bindings ?? {})) {
         const slotInfo = component.bindings.find((item) => item.slot === slot);
         const subjectInfo = registry.subjects.find((item) => item.name === subject);
