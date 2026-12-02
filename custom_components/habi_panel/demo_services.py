@@ -14,6 +14,7 @@ service is briefly unreachable.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from aiohttp import ClientError
@@ -21,6 +22,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 REQUEST_TIMEOUT = 2.0
+
+_LOGGER = logging.getLogger(__name__)
 MAX_ITEMS = 3
 MAX_TITLE = 80
 MAX_MESSAGE = 300
@@ -55,7 +58,8 @@ async def _request(
                 if response.content_type != "application/json":
                     return None
                 return await response.json()
-    except TimeoutError, ClientError, ValueError:
+    except (TimeoutError, ClientError, ValueError) as err:
+        _LOGGER.warning("Demo service %s %s failed: %s", method, url, err)
         return None
 
 

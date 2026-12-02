@@ -625,6 +625,13 @@ class SessionManager:
     def configure_services(self, entry: ConfigEntry) -> None:
         """Start polling the demo services while this panel is connected."""
         self.unload_services(entry.entry_id)
+        notifications_url, timers_url = self._service_config(entry)
+        _LOGGER.info(
+            "Demo services for %s: notifications=%s timers=%s",
+            entry.entry_id,
+            notifications_url,
+            timers_url,
+        )
         self._service_unsub[entry.entry_id] = async_track_time_interval(
             self.hass,
             functools.partial(self._poll_services, entry),
@@ -660,6 +667,13 @@ class SessionManager:
             if session is None:
                 self.unload_services(entry.entry_id)
                 return
+            if notifications is not None or timers is not None:
+                _LOGGER.info(
+                    "Demo services snapshot for %s: %s notifications, %s timers",
+                    entry.entry_id,
+                    len(notifications) if notifications is not None else "no",
+                    len(timers) if timers is not None else "no",
+                )
             if notifications is not None:
                 previous = self._service_last_notifications.get(entry.entry_id)
                 if previous != notifications:
