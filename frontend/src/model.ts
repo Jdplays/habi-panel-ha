@@ -42,12 +42,10 @@ export const CHROME_HEADER_WIDGETS: Array<{
   id: ChromeHeaderWidget;
   label: string;
 }> = [
-  { id: "title", label: "Room / title" },
-  { id: "clock", label: "Clock and date" },
+  { id: "title", label: "Date and room / title" },
+  { id: "clock", label: "Time" },
   { id: "inside", label: "Indoor temperature" },
   { id: "weather", label: "Weather and outside" },
-  { id: "back", label: "Back button" },
-  { id: "panel", label: "Panel settings button" },
   { id: "notifications", label: "Notifications" },
   { id: "timers", label: "Timers" },
 ];

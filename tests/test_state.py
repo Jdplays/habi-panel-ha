@@ -62,6 +62,7 @@ def test_header_payload_uses_weather_and_temperature(
     assert payload["weather"] == "sunny"
     assert len(payload["time"]) == 5
     assert payload["date_time"] == f"{payload['date']} · {payload['time']}"
+    assert payload["room"] == ""
 
 
 async def test_two_relay_entities_are_created(

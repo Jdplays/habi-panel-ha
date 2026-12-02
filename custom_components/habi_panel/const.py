@@ -29,6 +29,14 @@ CONF_REFRESH_TOKEN_ID: Final = "refresh_token_id"  # for revocation
 CONF_DISCOVERY_HOST: Final = "host"
 CONF_DISCOVERY_PORT: Final = "port"
 
+# Optional per-panel URLs for the standalone demo services. They are
+# stored in the config entry's options so changing them does not touch
+# the pairing. Defaults assume the services run beside Home Assistant.
+CONF_NOTIFICATION_URL: Final = "notification_url"
+CONF_TIME_URL: Final = "time_url"
+DEFAULT_NOTIFICATION_URL: Final = "http://127.0.0.1:8099"
+DEFAULT_TIME_URL: Final = "http://127.0.0.1:8100"
+
 # Capabilities the panel advertises about itself. They are learned during
 # pairing (so entities exist before the first session) and repeated in
 # ``hello`` (so a live session can be checked against the stored entry).
@@ -120,6 +128,10 @@ TYPE_BOOTSTRAP: Final = "habi_panel/bootstrap"
 TYPE_STATE: Final = "habi_panel/state"  # HA -> panel relay delta
 TYPE_CARDS: Final = "habi_panel/cards"  # HA -> panel card values
 TYPE_HEADER: Final = "habi_panel/header"  # HA -> panel clock/weather/temps
+TYPE_NOTIFICATIONS: Final = "habi_panel/notifications"  # HA -> panel list
+TYPE_TIMERS: Final = "habi_panel/timers"  # HA -> panel list
+TYPE_NOTIFICATION_ACTION: Final = "habi_panel/notification_action"  # panel -> HA
+TYPE_TIMER_ACTION: Final = "habi_panel/timer_action"  # panel -> HA
 TYPE_ACTION: Final = "habi_panel/action"  # panel -> HA simple action
 TYPE_RELAY_STATE: Final = "habi_panel/relay_state"  # panel -> HA report
 TYPE_MEDIA: Final = "habi_panel/media"  # later
@@ -149,6 +161,9 @@ ERR_REGISTRY_MISMATCH: Final = "registry_mismatch"
 
 # An action named a card id that is not in the stored document.
 ERR_UNKNOWN_CARD: Final = "unknown_card"
+
+# A notification/timer action could not be delivered to its demo service.
+ERR_SERVICE_UNAVAILABLE: Final = "service_unavailable"
 
 # ---------------------------------------------------------------------------
 # Pairing.

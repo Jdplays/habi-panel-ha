@@ -464,14 +464,12 @@ function ChromeBand({
       {slot === "header" ? (
         <div className="hp-pinned-preview">
           {chrome.header.widgets.title ? (
-            <strong>{chrome.header.title.trim() || "Room name"}</strong>
+            <strong>{chrome.header.title.trim() || "Date + room"}</strong>
           ) : null}
           {[
-            chrome.header.widgets.clock ? "Clock" : "",
+            chrome.header.widgets.clock ? "Time" : "",
             chrome.header.widgets.inside ? "Inside" : "",
             chrome.header.widgets.weather ? "Weather + outside" : "",
-            chrome.header.widgets.back ? "Back" : "",
-            chrome.header.widgets.panel ? "Gear" : "",
             chrome.header.widgets.notifications ? "Notifications" : "",
             chrome.header.widgets.timers ? "Timers" : "",
           ]

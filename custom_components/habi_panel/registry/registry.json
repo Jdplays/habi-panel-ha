@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "registry_version": "0.4.0",
+  "registry_version": "1.0.0",
   "components": [
     {
       "name": "blind_controls",
@@ -71,15 +71,15 @@
       "bindings": [],
       "default_size": [
         720,
-        184
+        96
       ],
       "min_size": [
         720,
-        184
+        96
       ],
       "max_size": [
         720,
-        184
+        96
       ]
     },
     {
@@ -314,6 +314,18 @@
     {
       "name": "edit_warmth",
       "type": "int"
+    },
+    {
+      "name": "header_room",
+      "type": "string"
+    },
+    {
+      "name": "header_subtitle",
+      "type": "string"
+    },
+    {
+      "name": "header_title",
+      "type": "string"
     },
     {
       "name": "heating_active",

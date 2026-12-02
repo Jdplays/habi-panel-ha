@@ -175,6 +175,7 @@ def header_payload(
     now = dt_util.now()
     date_text = now.strftime("%a %d %b")
     time_text = now.strftime("%H:%M")
+    room = _area_name(hass, _panel_area_id(hass, entry)) or ""
     return {
         "time": time_text,
         "date": date_text,
@@ -182,6 +183,7 @@ def header_payload(
         "inside": inside_text or "—",
         "outside": outside_text or "—",
         "weather": weather.state if weather is not None else "",
+        "room": room,
     }
 
 

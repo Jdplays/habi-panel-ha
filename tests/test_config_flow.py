@@ -240,3 +240,23 @@ def test_normalise_url_accepts(value: str, expected: str) -> None:
 def test_normalise_url_rejects(value: str) -> None:
     with pytest.raises(ValueError):
         _normalise_url(value)
+
+
+async def test_options_flow_normalises_demo_service_urls(
+    hass: HomeAssistant, paired_panel
+) -> None:
+    result = await hass.config_entries.options.async_init(paired_panel.entry_id)
+    assert result["step_id"] == "init"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            const.CONF_NOTIFICATION_URL: "192.168.1.10:8099",
+            const.CONF_TIME_URL: "http://192.168.1.10:8100/",
+        },
+    )
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+    assert paired_panel.options[const.CONF_NOTIFICATION_URL] == (
+        "http://192.168.1.10:8099"
+    )
+    assert paired_panel.options[const.CONF_TIME_URL] == "http://192.168.1.10:8100"

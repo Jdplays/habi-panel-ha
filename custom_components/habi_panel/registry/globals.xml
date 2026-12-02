@@ -44,8 +44,8 @@
         <int name="blind_moving" value="0" />
         <int name="blind_closed" value="0" />
         <int name="blind_target" value="75" />
-        <int name="notification_count" value="2" />
-        <int name="timer_count" value="1" />
+        <int name="notification_count" value="0" />
+        <int name="timer_count" value="0" />
         <int name="relay_1_on" value="0" />
         <int name="relay_2_on" value="0" />
         <int name="pairing_pin_visible" value="0" />
@@ -69,11 +69,14 @@
         <string name="edit_mode_text" value="White light" />
         <string name="selected_scene" value="Choose a lighting scene" />
         <string name="date_time_text" value="Mon 19 Oct · 14:35" />
-        <string name="next_timer_text" value="4:32" />
-        <string name="notice_0_text" value="Front door · motion detected" />
-        <string name="timer_0_name" value="Tea" />
-        <string name="timer_0_remaining" value="4:32" />
-        <string name="notice_1_text" value="Washing machine · cycle complete" />
+        <string name="header_title" value="" />
+        <string name="header_room" value="" />
+        <string name="header_subtitle" value="Mon 19 Oct · Living Room" />
+        <string name="next_timer_text" value="" />
+        <string name="notice_0_text" value="" />
+        <string name="timer_0_name" value="" />
+        <string name="timer_0_remaining" value="" />
+        <string name="notice_1_text" value="" />
         <string name="timer_1_name" value="" />
         <string name="timer_1_remaining" value="" />
         <string name="notice_2_text" value="" />

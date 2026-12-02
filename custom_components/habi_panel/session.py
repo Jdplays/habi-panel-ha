@@ -47,10 +47,12 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
-from . import cards, const, layout, pairing, state
+from . import cards, const, demo_services, layout, pairing, state
 from .registry import Registry, load_registry
 
 _LOGGER = logging.getLogger(__name__)
+
+SERVICE_POLL_INTERVAL = dt.timedelta(seconds=2)
 
 
 def relay_signal(entry_id: str) -> str:
@@ -112,6 +114,20 @@ CARD_ACTION_SCHEMA: Any = {
     vol.Optional("value"): vol.Coerce(float),
 }
 
+NOTIFICATION_ACTION_SCHEMA: Any = {
+    vol.Required("type"): const.TYPE_NOTIFICATION_ACTION,
+    vol.Required("action"): vol.In(("dismiss", "clear")),
+    vol.Optional("notification_id"): cv.string,
+}
+
+TIMER_ACTION_SCHEMA: Any = {
+    vol.Required("type"): const.TYPE_TIMER_ACTION,
+    vol.Required("action"): vol.In(("start", "cancel", "clear")),
+    vol.Optional("timer_id"): cv.string,
+    vol.Optional("name"): cv.string,
+    vol.Optional("seconds"): vol.All(int, vol.Range(min=1, max=86400)),
+}
+
 
 @websocket_api.ws_require_user(only_system_user=True)
 @websocket_api.websocket_command(HELLO_SCHEMA)
@@ -166,6 +182,32 @@ async def ws_card_action(
 
 
 @websocket_api.ws_require_user(only_system_user=True)
+@websocket_api.websocket_command(NOTIFICATION_ACTION_SCHEMA)
+@websocket_api.async_response
+async def ws_notification_action(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Dismiss or clear notifications in the demo service."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    await manager.handle_notification_action(hass, connection, msg)
+
+
+@websocket_api.ws_require_user(only_system_user=True)
+@websocket_api.websocket_command(TIMER_ACTION_SCHEMA)
+@websocket_api.async_response
+async def ws_timer_action(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Start or cancel a timer in the demo service."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    await manager.handle_timer_action(hass, connection, msg)
+
+
+@websocket_api.ws_require_user(only_system_user=True)
 @websocket_api.websocket_command(UNPAIR_SCHEMA)
 @websocket_api.async_response
 async def ws_unpair(
@@ -194,6 +236,8 @@ async def async_register_session_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_status)
     websocket_api.async_register_command(hass, ws_relay_state)
     websocket_api.async_register_command(hass, ws_card_action)
+    websocket_api.async_register_command(hass, ws_notification_action)
+    websocket_api.async_register_command(hass, ws_timer_action)
     websocket_api.async_register_command(hass, ws_unpair)
 
 
@@ -268,6 +312,11 @@ class SessionManager:
         self._header_configs: dict[str, dict[str, str | None]] = {}
         self._header_unsub: dict[str, Callable[[], None]] = {}
         self._header_clock_unsub: dict[str, Callable[[], None]] = {}
+        # Demo notification/time services: polled only while a panel has
+        # a live session, because the panel is the only consumer.
+        self._service_unsub: dict[str, Callable[[], None]] = {}
+        self._service_locks: dict[str, asyncio.Lock] = {}
+        self._service_last_notifications: dict[str, list[dict[str, str]]] = {}
 
     # -- relay state ----------------------------------------------------
 
@@ -558,6 +607,177 @@ class SessionManager:
         if session is not None:
             self._send_header(session.entry)
 
+    # -- demo notifications and timers ----------------------------------
+
+    def _service_config(self, entry: ConfigEntry) -> tuple[str, str]:
+        """The notification and time service roots for this panel."""
+        return (
+            demo_services.base_url(
+                entry.options.get(const.CONF_NOTIFICATION_URL),
+                const.DEFAULT_NOTIFICATION_URL,
+            ),
+            demo_services.base_url(
+                entry.options.get(const.CONF_TIME_URL),
+                const.DEFAULT_TIME_URL,
+            ),
+        )
+
+    def configure_services(self, entry: ConfigEntry) -> None:
+        """Start polling the demo services while this panel is connected."""
+        self.unload_services(entry.entry_id)
+        self._service_unsub[entry.entry_id] = async_track_time_interval(
+            self.hass,
+            functools.partial(self._poll_services, entry),
+            SERVICE_POLL_INTERVAL,
+        )
+        self.hass.async_create_task(
+            self._poll_services(entry), "poll habi panel demo services"
+        )
+
+    def unload_services(self, entry_id: str) -> None:
+        """Stop polling the demo services for a panel."""
+        unsubscribe = self._service_unsub.pop(entry_id, None)
+        if unsubscribe is not None:
+            unsubscribe()
+        self._service_locks.pop(entry_id, None)
+        self._service_last_notifications.pop(entry_id, None)
+
+    async def _poll_services(self, entry: ConfigEntry) -> None:
+        """Fetch both service snapshots and push them to a live panel."""
+        if self.session_for_entry(entry.entry_id) is None:
+            self.unload_services(entry.entry_id)
+            return
+        lock = self._service_locks.setdefault(entry.entry_id, asyncio.Lock())
+        if lock.locked():
+            return
+        async with lock:
+            notifications_url, timers_url = self._service_config(entry)
+            notifications, timers = await asyncio.gather(
+                demo_services.fetch_notifications(self.hass, notifications_url),
+                demo_services.fetch_timers(self.hass, timers_url),
+            )
+            session = self.session_for_entry(entry.entry_id)
+            if session is None:
+                self.unload_services(entry.entry_id)
+                return
+            if notifications is not None:
+                previous = self._service_last_notifications.get(entry.entry_id)
+                if previous != notifications:
+                    self._service_last_notifications[entry.entry_id] = notifications
+                    session.connection.send_message(
+                        {
+                            "type": const.TYPE_NOTIFICATIONS,
+                            "notifications": notifications,
+                        }
+                    )
+            if timers is not None:
+                session.connection.send_message(
+                    {"type": const.TYPE_TIMERS, "timers": timers}
+                )
+
+    async def handle_notification_action(
+        self,
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        """Dismiss one notification or clear them all in the demo service."""
+        session = self.session_for_connection(connection)
+        if session is None:
+            connection.send_error(
+                msg["id"],
+                const.ERR_PROTOCOL_ORDER,
+                "The panel must send hello before a notification action",
+            )
+            return
+        notifications_url, _ = self._service_config(session.entry)
+        if msg["action"] == "clear":
+            delivered = await demo_services.clear_notifications(hass, notifications_url)
+        else:
+            notification_id = msg.get("notification_id")
+            if not notification_id:
+                connection.send_error(
+                    msg["id"],
+                    websocket_api.const.ERR_INVALID_FORMAT,
+                    "dismiss requires an id",
+                )
+                return
+            delivered = await demo_services.dismiss_notification(
+                hass, notifications_url, notification_id
+            )
+        if not delivered:
+            # The panel removed the row optimistically; force the next poll
+            # to resend the authoritative list.
+            self._service_last_notifications.pop(session.entry.entry_id, None)
+            connection.send_error(
+                msg["id"],
+                const.ERR_SERVICE_UNAVAILABLE,
+                "The notification service did not answer",
+            )
+            return
+        connection.send_result(msg["id"])
+        self.hass.async_create_task(
+            self._poll_services(session.entry),
+            "refresh habi panel notifications",
+        )
+
+    async def handle_timer_action(
+        self,
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        """Start, cancel, or clear timers in the demo service."""
+        session = self.session_for_connection(connection)
+        if session is None:
+            connection.send_error(
+                msg["id"],
+                const.ERR_PROTOCOL_ORDER,
+                "The panel must send hello before a timer action",
+            )
+            return
+        _, timers_url = self._service_config(session.entry)
+        action = msg["action"]
+        if action == "start":
+            seconds = msg.get("seconds")
+            if not isinstance(seconds, int) or isinstance(seconds, bool):
+                connection.send_error(
+                    msg["id"],
+                    websocket_api.const.ERR_INVALID_FORMAT,
+                    "start requires seconds",
+                )
+                return
+            delivered = await demo_services.start_timer(
+                hass,
+                timers_url,
+                name=msg.get("name") or "Timer",
+                seconds=seconds,
+            )
+        elif action == "clear":
+            delivered = await demo_services.clear_timers(hass, timers_url)
+        else:
+            timer_id = msg.get("timer_id")
+            if not timer_id:
+                connection.send_error(
+                    msg["id"],
+                    websocket_api.const.ERR_INVALID_FORMAT,
+                    "cancel requires an id",
+                )
+                return
+            delivered = await demo_services.cancel_timer(hass, timers_url, timer_id)
+        if not delivered:
+            connection.send_error(
+                msg["id"],
+                const.ERR_SERVICE_UNAVAILABLE,
+                "The time service did not answer",
+            )
+            return
+        connection.send_result(msg["id"])
+        self.hass.async_create_task(
+            self._poll_services(session.entry),
+            "refresh habi panel timers",
+        )
+
     def _send_cards(self, entry: ConfigEntry, payload: list[dict[str, Any]]) -> bool:
         """Push card values to a live panel."""
         session = self.session_for_entry(entry.entry_id)
@@ -824,6 +1044,7 @@ class SessionManager:
         else:
             self.unload_cards(entry.entry_id)
         self.configure_header(entry, document)
+        self.configure_services(entry)
         self._notify_layout_updated(entry.entry_id)
 
     async def handle_status(
@@ -896,6 +1117,7 @@ class SessionManager:
             self._sessions.pop(entry_id, None)
             self.unload_cards(entry_id)
             self.unload_header(entry_id)
+            self.unload_services(entry_id)
             # Entities go unavailable; they keep their last known state.
             async_dispatcher_send(self.hass, relay_signal(entry_id))
             self._notify_layout_updated(entry_id)
@@ -907,3 +1129,4 @@ class SessionManager:
         self._layout_locks.pop(entry.entry_id, None)
         self.unload_cards(entry.entry_id)
         self.unload_header(entry.entry_id)
+        self.unload_services(entry.entry_id)

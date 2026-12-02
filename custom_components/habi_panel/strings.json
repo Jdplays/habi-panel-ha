@@ -61,5 +61,24 @@
       "already_configured": "This panel is already paired with Home Assistant.",
       "reauth_started": "This panel is unpaired. Enter the PIN it displays to pair it again."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Demo services",
+        "description": "URLs for the standalone notification and timer services. Leave the defaults if they run beside Home Assistant; if Home Assistant is in a container, use the host address.",
+        "data": {
+          "notification_url": "Notification service URL",
+          "time_url": "Time service URL"
+        },
+        "data_description": {
+          "notification_url": "For example http://192.168.1.10:8099. The scheme is added automatically if you leave it off.",
+          "time_url": "For example http://192.168.1.10:8100. The scheme is added automatically if you leave it off."
+        }
+      }
+    },
+    "error": {
+      "invalid_url": "That address does not look like an http(s) address."
+    }
   }
 }

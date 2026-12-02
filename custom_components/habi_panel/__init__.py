@@ -62,6 +62,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     the panel connects; they simply start unavailable until ``hello``.
     """
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    manager: SessionManager | None = hass.data.get(const.DOMAIN)
+    if manager is not None and manager.session_for_entry(entry.entry_id) is not None:
+        # A config-entry reload keeps the live panel session; resume the
+        # demo service polling that the unload paused.
+        manager.configure_services(entry)
     return True
 
 
@@ -74,6 +79,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     revoked in ``async_remove_entry``, which Home Assistant calls only
     when the entry is deleted.
     """
+    manager: SessionManager | None = hass.data.get(const.DOMAIN)
+    if manager is not None:
+        manager.unload_services(entry.entry_id)
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 

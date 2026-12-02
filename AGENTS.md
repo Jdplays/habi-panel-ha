@@ -9,6 +9,7 @@ This repository contains the Home Assistant side of Habi Panel.
   - `config_flow.py` handles UI configuration.
   - `pairing.py` manages panel pairing and credentials.
   - `session.py` implements authenticated WebSocket sessions.
+  - `demo_services.py` polls the standalone notification/time demo services.
   - `cards.py` describes the per-card entity/title/action metadata.
   - `state.py` formats Home Assistant entity values for placed cards.
   - `switch.py` exposes the panel-advertised relays as switches.
@@ -17,6 +18,7 @@ This repository contains the Home Assistant side of Habi Panel.
   - `const.py` defines shared constants and protocol values.
   - `translations/` contains user-facing localized strings.
 - `frontend/` is the TypeScript + React + Vite source for the editor. Run `npm run build` there to regenerate `custom_components/habi_panel/static/`, and commit both.
+- `demo_services/` holds two standalone Python HTTP demos (`notification-service`, `time-service`) for the panel's dynamic header icons. They use only the standard library and are intentionally not part of the integration.
 - `tests/` mirrors backend behavior with `test_*.py` modules. Shared fixtures live in `conftest.py`; `fake_panel.py` simulates panel hardware.
 - `docs/ha-integration.md` is the canonical Home Assistant architecture and protocol design.
 - The sibling `habi-panel` repository contains firmware and UI code.
@@ -32,7 +34,13 @@ This Python integration has no separate build step. Run commands from the reposi
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
 cd frontend && npm run build
+python3 demo_services/notification-service/server.py   # demo services
+python3 demo_services/time-service/server.py
 ```
+
+The panel's service URLs default to `http://127.0.0.1:8099` and
+`http://127.0.0.1:8100`; set them per panel in **Configure → Demo
+services** when they run elsewhere.
 
 Use the full test suite before submitting changes. Run a focused test module while developing a specific feature. Rebuild the frontend bundle whenever you change `frontend/` and commit `custom_components/habi_panel/static/` with it.
 

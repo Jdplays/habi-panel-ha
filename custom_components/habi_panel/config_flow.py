@@ -1,5 +1,7 @@
 """Discovery-first config flow for a Habi Panel."""
 
+from __future__ import annotations
+
 from typing import Any, override
 from urllib.parse import urlsplit
 
@@ -8,7 +10,9 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
+    OptionsFlowWithReload,
 )
+from homeassistant.core import callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
@@ -81,6 +85,12 @@ class HabiPanelConfigFlow(ConfigFlow, domain=const.DOMAIN):
         self._ha_url = ""
         self._challenge_id = ""
         self._reauth_entry: ConfigEntry | None = None
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> HabiPanelOptionsFlow:
+        """The per-panel demo-service URLs."""
+        return HabiPanelOptionsFlow()
 
     # -- schemas --------------------------------------------------------
 
@@ -333,3 +343,54 @@ class HabiPanelConfigFlow(ConfigFlow, domain=const.DOMAIN):
         if target is None:
             return self.async_create_entry(title=self._name, data=entry_data)
         return await self._replace_pairing(target, entry_data)
+
+
+class HabiPanelOptionsFlow(OptionsFlowWithReload):
+    """Configure the standalone demo services for one panel."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                data = {
+                    const.CONF_NOTIFICATION_URL: _normalise_url(
+                        user_input.get(
+                            const.CONF_NOTIFICATION_URL,
+                            const.DEFAULT_NOTIFICATION_URL,
+                        )
+                        or const.DEFAULT_NOTIFICATION_URL
+                    ),
+                    const.CONF_TIME_URL: _normalise_url(
+                        user_input.get(const.CONF_TIME_URL, const.DEFAULT_TIME_URL)
+                        or const.DEFAULT_TIME_URL
+                    ),
+                }
+            except ValueError:
+                errors["base"] = "invalid_url"
+            else:
+                return self.async_create_entry(title="", data=data)
+
+        options = self.config_entry.options
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(
+                        const.CONF_NOTIFICATION_URL,
+                        default=options.get(
+                            const.CONF_NOTIFICATION_URL,
+                            const.DEFAULT_NOTIFICATION_URL,
+                        ),
+                    ): cv.string,
+                    vol.Optional(
+                        const.CONF_TIME_URL,
+                        default=options.get(
+                            const.CONF_TIME_URL, const.DEFAULT_TIME_URL
+                        ),
+                    ): cv.string,
+                }
+            ),
+            errors=errors,
+        )

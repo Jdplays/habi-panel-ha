@@ -4,9 +4,10 @@ Status: phases 1–4 implemented, plus per-card live data for the home
 cards: relay state, layout authoring and delivery, the WYSIWYG editor,
 global header/footer chrome with per-screen removal, entity-backed
 lights, climate, and covers with titles, area-aware subtitles, and tap
-actions, plus an in-place heating popup with a temperature picker. The
-remaining HA-owned channels (weather,
-notices, timers, and the richer light layers) are the plan. The editor's
+actions, plus an in-place heating popup with a temperature picker.
+The header's weather, temperatures and room subtitle, and the
+notification/timer lists (proxied from the standalone demo HTTP
+services) are HA-owned; the richer light layers remain the plan. The editor's
 live preview currently uses the web renderer; the LVGL WASM renderer is
 a follow-up. This document covers everything that runs on the Home
 Assistant side: the custom integration and the WYSIWYG layout editor it
@@ -337,12 +338,54 @@ entity's temperature). HA pushes:
 ```json
 { "type": "habi_panel/header", "time": "14:35", "date": "Mon 19 Oct",
   "date_time": "Mon 19 Oct · 14:35", "inside": "21.5°C",
-  "outside": "12°C", "weather": "sunny" }
+  "outside": "12°C", "weather": "sunny", "room": "Kitchen" }
 ```
 
 after the layout bootstrap, whenever a selected entity changes, and once
-a minute for the clock. The panel stops its demo clock on the first
-header message and keeps the last known values if HA drops.
+a minute for the clock. `room` is the panel device's Home Assistant area
+name (empty when it has none); it becomes the small room part of the
+subtitle. The panel stops its demo clock on the first header message and
+keeps the last known values if HA drops.
+
+The compiled header is a single row: large time with a small
+`date · room/title` subtitle on the left, indoor temperature, weather and
+outside temperature, then the notification and timer buttons. The back
+and settings buttons were removed; the panel's physical side button is
+Back on a short press and opens the local/settings page on a long press.
+The layout schema still accepts `back`/`panel` widget flags for old
+documents, but the firmware ignores them.
+
+### Notifications and timers
+
+Notifications and timers are Home Assistant-owned too, but they come
+from two standalone HTTP services rather than entities:
+
+- `notification-service` (`GET/POST/DELETE /notifications`)
+- `time-service` (`GET/POST/DELETE /timers`)
+
+The repository ships in-memory demos under `demo_services/`; the
+integration polls them while a panel session is live and pushes:
+
+```json
+{ "type": "habi_panel/notifications",
+  "notifications": [{"id": "n1", "title": "Front door", "message": "Motion"}] }
+{ "type": "habi_panel/timers",
+  "timers": [{"id": "t1", "name": "Tea", "remaining": 272}] }
+```
+
+Each list is capped at three rows. The panel hides a header icon when its
+list is empty and reflows the flex bar. Timers tick locally between
+polls. Panel actions come back as
+`{"type":"habi_panel/notification_action","action":"dismiss","notification_id":"n1"}`
+or `"clear"`, and
+`{"type":"habi_panel/timer_action","action":"start","seconds":300}` or
+`"cancel"`/`"clear"` with a `timer_id` where needed. HA validates the session
+and calls the service.
+
+Service URLs are per-panel options (Configure → Demo services), with
+defaults `http://127.0.0.1:8099` and `http://127.0.0.1:8100`. An
+unreachable service is ignored, so the panel keeps its last known lists
+rather than clearing them.
 
 ### Actions
 
@@ -386,7 +429,7 @@ JSON, one document per panel:
       "title": "Kitchen",
       "widgets": {
         "title": true, "clock": true, "inside": true, "weather": true,
-        "back": true, "panel": true, "notifications": true, "timers": true
+        "notifications": true, "timers": true
       }
     },
     "footer": {
@@ -439,8 +482,10 @@ apply and is authoritative):
 - **Chrome.** `chrome` configures the panel-wide header and footer.
   `header.enabled` and `footer.enabled` default to true; `header.title`
   overrides the room name (empty/absent uses the panel device's area).
-  `header.widgets` toggles `title`, `clock`, `inside`, `weather`, `back`,
-  `panel`, `notifications`, and `timers`; omitted widgets stay visible.
+  `header.widgets` toggles `title`, `clock`, `inside`, `weather`,
+  `notifications`, and `timers`; omitted widgets stay visible. The legacy
+  `back` and `panel` keys are still accepted but ignored — they moved to
+  the physical side button.
   `header.weather_entity`, `indoor_entity`, and `outdoor_entity` are
   optional entity overrides for live header data; blank values are
   auto-detected. `footer.tabs` holds at most four `{label, target, icon}`
@@ -695,8 +740,9 @@ UX:
   row per declared slot for unmapped cards; the subject list is finite
   because the data model is fixed.
 - Selecting the header edits its title override, which widgets show
-  (clock, indoor/outside values, weather, back, gear, notifications,
-  timers), and the weather/indoor/outdoor entity pickers for live data.
+  (clock, indoor/outside values, weather, notifications, timers), and the
+  weather/indoor/outdoor entity pickers for live data. The demo-service
+  URLs live in the integration's Configure/options dialog, not the layout.
   Selecting the footer edits up to four tabs: label, target screen, icon,
   and order. The Screen inspector can remove either shared band from the
   current screen without changing other screens.
@@ -779,8 +825,8 @@ contract.
    cards:* capability advertisement, panel-owned `relay_state` reports,
    switch entities, relay deltas, per-card entity mapping, live light/
    climate/cover values, area-aware subtitles, and simple tap actions.
-   Weather, notices, timers, and the richer light layers are still to
-   come.
+   Weather, the header clock/room subtitle, and the notification/timer
+   channels are in; the richer light layers are still to come.
 3. **Layout:** registry export (firmware repo) and its vendored snapshot
    here, document format, validation, initial export from
    `screens/*.xml`, save-and-push; the bootstrap carries it. — *Done:*

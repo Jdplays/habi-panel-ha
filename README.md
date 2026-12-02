@@ -44,7 +44,19 @@ follow-up.
 
 The header now receives Home Assistant's local date/time, weather
 condition, and indoor/outdoor temperatures; the editor can pin the
-weather and temperature entities or leave them on auto-detect.
+weather and temperature entities or leave them on auto-detect. The
+firmware renders it as one compact bar with the time in large type, a
+small date · room/title line, the temperatures and weather, and dynamic
+notification/timer icons that disappear when their lists are empty. Back
+and settings moved to the panel's physical side button (short press =
+Back, long press = local/settings page).
+
+Notifications and timers are backed by two standalone demo HTTP services
+in `demo_services/`. The integration polls them and forwards compact
+snapshots over the panel session; set their URLs under **Configure →
+Demo services** if they do not run beside Home Assistant. The services
+are in-memory demo implementations and can be replaced later without
+changing the panel firmware.
 
 The home cards are now backed by Home Assistant entities: light/switch
 cards show on state and brightness, climate and temperature-sensor cards
@@ -52,8 +64,9 @@ show current and target values, and cover cards show position and
 movement. Card taps can toggle, turn on/off, navigate, or open an
 in-place heating overlay with a live temperature picker. A heating card
 can show a room sensor while the popup controls a separate climate
-thermostat, and a blank card can be published as a preview. Weather,
-notices, timers, and the richer light layers remain later phases.
+thermostat, and a blank card can be published as a preview. The header
+notifications/timers are service-backed; the richer light layers remain a
+later phase.
 
 Relay names, icons, areas and visibility use Home Assistant's standard
 entity settings (**Settings → Devices & services → Entities**).
