@@ -1,13 +1,21 @@
 {
   "domain": "habi_panel",
   "name": "Habi Panel",
-  "version": "0.5.0b1",
+  "version": "0.5.0b2",
   "config_flow": true,
-  "dependencies": ["websocket_api", "frontend", "panel_custom"],
+  "dependencies": [
+    "websocket_api",
+    "frontend",
+    "panel_custom"
+  ],
   "iot_class": "local_push",
   "integration_type": "hub",
-  "zeroconf": ["_habi-panel._tcp.local."],
+  "zeroconf": [
+    "_habi-panel._tcp.local."
+  ],
   "documentation": "https://github.com/Jdplays/habi-panel-ha#readme",
   "issue_tracker": "https://github.com/Jdplays/habi-panel-ha/issues",
-  "codeowners": ["@Jdplays"]
+  "codeowners": [
+    "@Jdplays"
+  ]
 }
