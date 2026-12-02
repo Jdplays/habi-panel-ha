@@ -631,9 +631,7 @@ class SessionManager:
         does not await coroutine functions. Scheduling the task here keeps
         this working on older and newer versions.
         """
-        self.hass.async_create_task(
-            self._poll_services(entry), "poll habi panel demo services"
-        )
+        self.hass.add_job(self._poll_services, entry)
 
     def configure_services(self, entry: ConfigEntry) -> None:
         """Start polling the demo services while this panel is connected."""
