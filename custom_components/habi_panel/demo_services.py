@@ -59,7 +59,7 @@ async def _request(
                     return None
                 return await response.json()
     except (TimeoutError, ClientError, ValueError) as err:
-        _LOGGER.warning("Demo service %s %s failed: %s", method, url, err)
+        _LOGGER.debug("Demo service %s %s failed: %s", method, url, err)
         return None
 
 

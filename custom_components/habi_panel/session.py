@@ -622,11 +622,22 @@ class SessionManager:
             ),
         )
 
+    def _schedule_service_poll(self, entry: ConfigEntry) -> None:
+        """Schedule a poll from the interval callback.
+
+        Home Assistant 2026.8.x calls interval callbacks synchronously and
+        does not await coroutine functions. Scheduling the task here keeps
+        this working on older and newer versions.
+        """
+        self.hass.async_create_task(
+            self._poll_services(entry), "poll habi panel demo services"
+        )
+
     def configure_services(self, entry: ConfigEntry) -> None:
         """Start polling the demo services while this panel is connected."""
         self.unload_services(entry.entry_id)
         notifications_url, timers_url = self._service_config(entry)
-        _LOGGER.info(
+        _LOGGER.debug(
             "Demo services for %s: notifications=%s timers=%s",
             entry.entry_id,
             notifications_url,
@@ -634,12 +645,10 @@ class SessionManager:
         )
         self._service_unsub[entry.entry_id] = async_track_time_interval(
             self.hass,
-            functools.partial(self._poll_services, entry),
+            functools.partial(self._schedule_service_poll, entry),
             SERVICE_POLL_INTERVAL,
         )
-        self.hass.async_create_task(
-            self._poll_services(entry), "poll habi panel demo services"
-        )
+        self._schedule_service_poll(entry)
 
     def unload_services(self, entry_id: str) -> None:
         """Stop polling the demo services for a panel."""
@@ -668,7 +677,7 @@ class SessionManager:
                 self.unload_services(entry.entry_id)
                 return
             if notifications is not None or timers is not None:
-                _LOGGER.info(
+                _LOGGER.debug(
                     "Demo services snapshot for %s: %s notifications, %s timers",
                     entry.entry_id,
                     len(notifications) if notifications is not None else "no",
