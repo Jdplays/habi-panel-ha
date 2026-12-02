@@ -622,7 +622,9 @@ class SessionManager:
             ),
         )
 
-    def _schedule_service_poll(self, entry: ConfigEntry) -> None:
+    def _schedule_service_poll(
+        self, entry: ConfigEntry, _now: dt.datetime | None = None
+    ) -> None:
         """Schedule a poll from the interval callback.
 
         Home Assistant 2026.8.x calls interval callbacks synchronously and
