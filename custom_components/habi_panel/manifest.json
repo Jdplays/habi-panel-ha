@@ -1,7 +1,7 @@
 {
   "domain": "habi_panel",
   "name": "Habi Panel",
-  "version": "0.7.0b2",
+  "version": "0.7.0b3",
   "config_flow": true,
   "dependencies": [
     "websocket_api",
