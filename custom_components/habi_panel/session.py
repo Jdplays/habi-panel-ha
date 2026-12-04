@@ -1149,6 +1149,7 @@ class SessionManager:
             clock_unsubscribe()
         self._header_configs.pop(entry_id, None)
 
+    @callback
     def _send_header(self, entry: ConfigEntry, _now: dt.datetime | None = None) -> None:
         """Push the current clock, weather, and temperatures to the panel.
 
