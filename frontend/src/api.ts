@@ -7,9 +7,12 @@ import type {
   LayoutGetResult,
   LibraryDocument,
   LibraryGetResult,
+  LibraryOperationResult,
+  LibraryResetResult,
   LibrarySaveResult,
   PanelsResult,
   Registry,
+  ScreenScope,
 } from "./types";
 
 export const WS = {
@@ -21,6 +24,11 @@ export const WS = {
   libraryGet: "habi_panel/library/get",
   librarySave: "habi_panel/library/save",
   libraryReset: "habi_panel/library/reset",
+  libraryTailor: "habi_panel/library/tailor",
+  libraryPromote: "habi_panel/library/promote",
+  libraryRestore: "habi_panel/library/restore",
+  libraryDuplicate: "habi_panel/library/duplicate",
+  libraryDeleteScreen: "habi_panel/library/delete_screen",
 } as const;
 
 export function fetchPanels(hass: Hass): Promise<PanelsResult> {
@@ -115,11 +123,69 @@ export function saveLibrary(
 
 export function resetLibrary(
   hass: Hass,
-  entryId?: string,
-): Promise<LibraryGetResult> {
-  return hass.connection.sendMessagePromise<LibraryGetResult>({
+  displayId?: string,
+): Promise<LibraryResetResult> {
+  return hass.connection.sendMessagePromise<LibraryResetResult>({
     type: WS.libraryReset,
-    ...(entryId ? { entry_id: entryId } : {}),
+    ...(displayId ? { display_id: displayId } : {}),
+  });
+}
+
+export function tailorScreen(
+  hass: Hass,
+  displayId: string,
+  screenId: string,
+): Promise<LibraryOperationResult> {
+  return hass.connection.sendMessagePromise<LibraryOperationResult>({
+    type: WS.libraryTailor,
+    display_id: displayId,
+    screen_id: screenId,
+  });
+}
+
+export function promoteScreen(
+  hass: Hass,
+  screenId: string,
+): Promise<LibraryOperationResult> {
+  return hass.connection.sendMessagePromise<LibraryOperationResult>({
+    type: WS.libraryPromote,
+    screen_id: screenId,
+  });
+}
+
+export function restoreScreen(
+  hass: Hass,
+  screenId: string,
+  displayId: string,
+): Promise<LibraryOperationResult> {
+  return hass.connection.sendMessagePromise<LibraryOperationResult>({
+    type: WS.libraryRestore,
+    screen_id: screenId,
+    display_id: displayId,
+  });
+}
+
+export function duplicateScreen(
+  hass: Hass,
+  screenId: string,
+  scope: ScreenScope = "global",
+  displayId?: string,
+): Promise<LibraryOperationResult> {
+  return hass.connection.sendMessagePromise<LibraryOperationResult>({
+    type: WS.libraryDuplicate,
+    screen_id: screenId,
+    scope,
+    ...(displayId ? { display_id: displayId } : {}),
+  });
+}
+
+export function deleteScreen(
+  hass: Hass,
+  screenId: string,
+): Promise<LibraryOperationResult> {
+  return hass.connection.sendMessagePromise<LibraryOperationResult>({
+    type: WS.libraryDeleteScreen,
+    screen_id: screenId,
   });
 }
 

@@ -11,14 +11,30 @@ import type {
   LayoutInstance,
   LayoutScreen,
   LibraryDocument,
+  PanelScreen,
   Rect,
   Registry,
   ScreenChrome,
+  ScreenScope,
 } from "./types";
 
 export const DEFAULT_RETURN_AFTER = 30;
 export const MAX_RETURN_AFTER = 3600;
 export const DEFAULT_MAX_DISPLAY_SCREENS = 8;
+export const DEFAULT_MAX_LIBRARY_SCREENS = 64;
+export const MAX_DISPLAY_ID = 32;
+export const MAX_DISPLAY_NAME = 48;
+export const MAX_BUILTIN_RELAYS = 2;
+
+export type ScreenFilter = "all" | "global" | "local" | "archived" | "unused";
+
+export const SCREEN_FILTERS: Array<{ id: ScreenFilter; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "global", label: "Global" },
+  { id: "local", label: "Local" },
+  { id: "archived", label: "Archived" },
+  { id: "unused", label: "Unused" },
+];
 
 let counter = 0;
 
@@ -179,11 +195,11 @@ export function normalizeChrome(
 }
 
 export function maxDisplayScreens(registry?: Registry | null): number {
-  return (
-    registry?.limits.max_library_screens ??
-    registry?.limits.max_screens ??
-    DEFAULT_MAX_DISPLAY_SCREENS
-  );
+  return registry?.limits.max_screens ?? DEFAULT_MAX_DISPLAY_SCREENS;
+}
+
+export function maxLibraryScreens(registry?: Registry | null): number {
+  return registry?.limits.max_library_screens ?? DEFAULT_MAX_LIBRARY_SCREENS;
 }
 
 export function maxReturnAfter(registry?: Registry | null): number {
@@ -192,6 +208,53 @@ export function maxReturnAfter(registry?: Registry | null): number {
 
 export function defaultReturnAfter(registry?: Registry | null): number {
   return registry?.limits.default_return_after ?? DEFAULT_RETURN_AFTER;
+}
+
+export function sanitizeDisplayId(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, MAX_DISPLAY_ID);
+}
+
+function withNumericSuffix(
+  base: string,
+  suffix: number,
+  maxLength: number,
+): string {
+  const tail = suffix > 1 ? `_${suffix}` : "";
+  const stem = base.slice(0, Math.max(1, maxLength - tail.length));
+  return `${stem}${tail}`;
+}
+
+export function uniqueDisplayId(
+  name: string,
+  displays: Record<string, { id: string }>,
+): string {
+  const used = new Set(
+    Object.values(displays).map((display) => display.id),
+  );
+  const base = sanitizeDisplayId(name) || "display";
+  let candidate = withNumericSuffix(base, 1, MAX_DISPLAY_ID);
+  for (let suffix = 2; used.has(candidate) && suffix < 1000; suffix += 1) {
+    candidate = withNumericSuffix(base, suffix, MAX_DISPLAY_ID);
+  }
+  return candidate;
+}
+
+export function uniqueScreenId(
+  base: string,
+  screens: Array<{ id: string }>,
+  maxLength = 32,
+): string {
+  const used = new Set(screens.map((screen) => screen.id));
+  const stem = sanitizeScreenId(base) || "screen";
+  let candidate = withNumericSuffix(stem, 1, maxLength);
+  for (let suffix = 2; used.has(candidate) && suffix < 1000; suffix += 1) {
+    candidate = withNumericSuffix(stem, suffix, maxLength);
+  }
+  return candidate;
 }
 
 export function defaultDisplayOrder(
@@ -208,12 +271,18 @@ export function defaultDisplayHome(order: string[]): string {
 }
 
 export function defaultDisplay(
+  id: string,
+  name: string,
+  panelEntryId: string | null,
   screens: Array<{ id: string }>,
   registry?: Registry | null,
   header?: ChromeHeader,
 ): DisplayConfig {
   const order = defaultDisplayOrder(screens, registry);
   return {
+    id,
+    name,
+    panel_entry_id: panelEntryId,
     order,
     home: defaultDisplayHome(order),
     return_after: defaultReturnAfter(registry),
@@ -253,6 +322,9 @@ export function normalizeDisplay(
     ? clamp(Math.round(rawReturn), 0, maxReturnAfter(registry))
     : defaultReturnAfter(registry);
   return {
+    id: display?.id ?? "",
+    name: display?.name ?? "",
+    panel_entry_id: display?.panel_entry_id ?? null,
     order,
     home,
     return_after: returnAfter,
@@ -300,23 +372,28 @@ export function makeInstance(
   };
 }
 
-export function createBlankScreen(id: string): DraftScreen {
-  return { key: uid("screen"), id, instances: [] };
+export function createBlankScreen(
+  id: string,
+  scope: ScreenScope = "global",
+  ownerDisplayId?: string,
+): DraftScreen {
+  return {
+    key: uid("screen"),
+    id,
+    scope,
+    ...(scope === "local" && ownerDisplayId
+      ? { owner_display_id: ownerDisplayId }
+      : {}),
+    instances: [],
+  };
 }
 
 export function blankScreens(): DraftScreen[] {
-  return [createBlankScreen("home")];
+  return [createBlankScreen("home", "global")];
 }
 
 export function nextScreenId(screens: DraftScreen[]): string {
-  const used = new Set(screens.map((screen) => screen.id));
-  for (let index = 2; index < 100; index += 1) {
-    const candidate = `screen_${index}`;
-    if (!used.has(candidate)) {
-      return candidate;
-    }
-  }
-  return `screen_${uid("x").slice(-4)}`;
+  return uniqueScreenId("screen", screens);
 }
 
 export function sanitizeScreenId(value: string): string {
@@ -325,6 +402,32 @@ export function sanitizeScreenId(value: string): string {
     .replace(/[^a-z0-9_]+/g, "_")
     .replace(/^_+|_+$/g, "")
     .slice(0, 32);
+}
+
+/** Clone a screen with fresh draft/card ids, for duplicate and tailor. */
+export function cloneDraftScreen(
+  source: DraftScreen,
+  id: string,
+  scope: ScreenScope,
+  ownerDisplayId?: string,
+): DraftScreen {
+  return {
+    key: uid("screen"),
+    id,
+    scope,
+    ...(scope === "local" && ownerDisplayId
+      ? { owner_display_id: ownerDisplayId }
+      : {}),
+    instances: source.instances.map((instance) => ({
+      ...instance,
+      key: uid("instance"),
+      ...(componentSupportsEntity(instance.component)
+        ? { id: newCardId() }
+        : {}),
+      bindings: { ...(instance.bindings ?? {}) },
+    })),
+    ...(source.chrome ? { chrome: { ...source.chrome } } : {}),
+  };
 }
 
 export interface ParsedDocument {
@@ -338,11 +441,15 @@ export interface ParsedLibrary {
   displays: Record<string, DisplayConfig>;
 }
 
-type RawScreen = LayoutScreen & {
+type RawScreen = PanelScreen & {
   chrome?: { header?: boolean };
+  scope?: ScreenScope;
+  owner_display_id?: string;
+  archived?: boolean;
+  archived_from?: string;
 };
 
-function parseScreens(rawScreens: LayoutScreen[], legacy: boolean): DraftScreen[] {
+function parseScreens(rawScreens: PanelScreen[], legacy: boolean): DraftScreen[] {
   const used = new Set(
     rawScreens.flatMap((screen) =>
       screen.instances
@@ -359,9 +466,21 @@ function parseScreens(rawScreens: LayoutScreen[], legacy: boolean): DraftScreen[
     );
   return rawScreens.map((screen) => {
     const raw = screen as RawScreen;
+    const scope: ScreenScope = raw.scope === "local" ? "local" : "global";
+    const owner =
+      scope === "local" && typeof raw.owner_display_id === "string"
+        ? raw.owner_display_id
+        : undefined;
+    const archived = scope === "local" && raw.archived === true;
     const draft: DraftScreen = {
       key: uid("screen"),
       id: screen.id,
+      scope,
+      ...(owner ? { owner_display_id: owner } : {}),
+      ...(archived ? { archived: true } : {}),
+      ...(archived && typeof raw.archived_from === "string"
+        ? { archived_from: raw.archived_from }
+        : {}),
       instances: screen.instances
         .filter((instance) => !isChromeComponent(instance.component))
         .map((instance) => {
@@ -396,16 +515,58 @@ function parseScreens(rawScreens: LayoutScreen[], legacy: boolean): DraftScreen[
   });
 }
 
+function cleanScreenInstances(
+  screen: DraftScreen,
+  stripRelay: boolean,
+): LayoutInstance[] {
+  return screen.instances
+    .filter(
+      (instance) =>
+        !instance.pinned && !isChromeComponent(instance.component),
+    )
+    .map((instance) => {
+      const stripped = stripDraft(instance);
+      if (stripRelay) {
+        // `relay` is a library-only instance key. The backend resolves it to
+        // the assigned panel's switch `entity` while assembling a panel
+        // document, so it must survive `library/save` but never reach the
+        // panel.
+        delete stripped.relay;
+      }
+      return stripped;
+    });
+}
+
+/** Panel-document screen: library-only keys (including `relay`) are absent. */
+function cleanPanelScreen(screen: DraftScreen): PanelScreen {
+  const clean: PanelScreen = {
+    id: screen.id,
+    instances: cleanScreenInstances(screen, true),
+  };
+  if (screen.chrome?.header === false) {
+    clean.chrome = { header: false };
+  }
+  return clean;
+}
+
+/** Library screen: `relay` is preserved so built-in relay cards can save. */
 function cleanScreens(screens: DraftScreen[]): LayoutScreen[] {
   return screens.map((screen) => {
+    const scope: ScreenScope = screen.scope === "local" ? "local" : "global";
+    const owner =
+      scope === "local" && screen.owner_display_id
+        ? screen.owner_display_id
+        : undefined;
+    const archived = scope === "local" && screen.archived === true;
     const clean: LayoutScreen = {
       id: screen.id,
-      instances: screen.instances
-        .filter(
-          (instance) =>
-            !instance.pinned && !isChromeComponent(instance.component),
-        )
-        .map(stripDraft),
+      scope,
+      ...(owner ? { owner_display_id: owner } : {}),
+      ...(archived ? { archived: true } : {}),
+      ...(archived && screen.archived_from
+        ? { archived_from: screen.archived_from }
+        : {}),
+      instances: cleanScreenInstances(screen, false),
     };
     if (screen.chrome?.header === false) {
       clean.chrome = { header: false };
@@ -431,12 +592,15 @@ export function fromDocument(document: LayoutDocument): ParsedDocument {
   const rawDisplay = document.display;
   const display: DisplayConfig = rawDisplay
     ? {
+        id: "panel",
+        name: "Panel",
+        panel_entry_id: null,
         order: rawDisplay.order,
         home: rawDisplay.home,
         return_after: rawDisplay.return_after,
         header: chrome.header,
       }
-    : defaultDisplay(screens, null, chrome.header);
+    : defaultDisplay("panel", "Panel", null, screens, null, chrome.header);
   return {
     screens,
     chrome,
@@ -444,14 +608,68 @@ export function fromDocument(document: LayoutDocument): ParsedDocument {
   };
 }
 
+/** A screen may appear in a display's order/picker. */
+export function screenAllowedInDisplay(
+  screen: Pick<DraftScreen, "scope" | "owner_display_id" | "archived">,
+  displayId: string,
+): boolean {
+  if (screen.archived) {
+    return false;
+  }
+  return (
+    screen.scope === "global" || screen.owner_display_id === displayId
+  );
+}
+
 export function fromLibrary(
   document: LibraryDocument,
   registry?: Registry | null,
 ): ParsedLibrary {
   const screens = parseScreens(document.screens ?? [], false);
+  const byId = new Map(screens.map((screen) => [screen.id, screen]));
   const displays: Record<string, DisplayConfig> = {};
-  for (const [entryId, raw] of Object.entries(document.displays ?? {})) {
-    displays[entryId] = normalizeDisplay(raw, screens, registry);
+  const maxScreens = maxDisplayScreens(registry);
+  const maxReturn = maxReturnAfter(registry);
+  for (const [key, raw] of Object.entries(document.displays ?? {})) {
+    const id = typeof raw?.id === "string" && raw.id ? raw.id : key;
+    const seen = new Set<string>();
+    const order: string[] = [];
+    for (const screenId of raw?.order ?? []) {
+      const screen = byId.get(screenId);
+      if (
+        screen &&
+        !seen.has(screenId) &&
+        screenAllowedInDisplay(screen, id)
+      ) {
+        seen.add(screenId);
+        order.push(screenId);
+        if (order.length >= maxScreens) {
+          break;
+        }
+      }
+    }
+    const rawReturn = Number(raw?.return_after);
+    const returnAfter = Number.isFinite(rawReturn)
+      ? clamp(Math.round(rawReturn), 0, maxReturn)
+      : defaultReturnAfter(registry);
+    displays[key] = {
+      id: key,
+      name:
+        typeof raw?.name === "string" && raw.name.trim()
+          ? raw.name.trim()
+          : key,
+      panel_entry_id:
+        typeof raw?.panel_entry_id === "string" && raw.panel_entry_id
+          ? raw.panel_entry_id
+          : null,
+      order,
+      home:
+        raw?.home && order.includes(raw.home)
+          ? raw.home
+          : defaultDisplayHome(order),
+      return_after: returnAfter,
+      header: normalizeHeader(raw?.header),
+    };
   }
   return { screens, displays };
 }
@@ -461,31 +679,37 @@ function cleanDisplays(
   screens: DraftScreen[],
   registry?: Registry | null,
 ): Record<string, DisplayConfig> {
-  const known = new Set(screens.map((screen) => screen.id));
+  const byId = new Map(screens.map((screen) => [screen.id, screen]));
   const maxScreens = maxDisplayScreens(registry);
   const maxReturn = maxReturnAfter(registry);
   const clean: Record<string, DisplayConfig> = {};
-  for (const [entryId, display] of Object.entries(displays)) {
+  for (const [key, display] of Object.entries(displays)) {
+    const id = display.id || key;
     const seen = new Set<string>();
     const order: string[] = [];
-    for (const id of display.order) {
-      if (known.has(id) && !seen.has(id)) {
-        seen.add(id);
-        order.push(id);
+    for (const screenId of display.order) {
+      const screen = byId.get(screenId);
+      if (
+        screen &&
+        !seen.has(screenId) &&
+        screenAllowedInDisplay(screen, id)
+      ) {
+        seen.add(screenId);
+        order.push(screenId);
         if (order.length >= maxScreens) {
           break;
         }
       }
     }
-    if (order.length === 0) {
-      continue;
-    }
     const home = order.includes(display.home)
       ? display.home
       : order.includes("home")
         ? "home"
-        : order[0];
-    clean[entryId] = {
+        : (order[0] ?? "");
+    clean[id] = {
+      id,
+      name: display.name.trim() || id,
+      panel_entry_id: display.panel_entry_id || null,
       order,
       home,
       return_after: clamp(Math.round(display.return_after), 0, maxReturn),
@@ -502,7 +726,7 @@ export function toLibrary(
   registry?: Registry | null,
 ): LibraryDocument {
   return {
-    schema_version: 1,
+    schema_version: 2,
     revision,
     screens: cleanScreens(screens),
     displays: cleanDisplays(displays, screens, registry),
@@ -525,7 +749,7 @@ export function toDocument(
       home: display.home,
       return_after: display.return_after,
     },
-    screens: cleanScreens(screens),
+    screens: screens.map(cleanPanelScreen),
   };
 }
 
@@ -544,6 +768,14 @@ export function stripDraft(instance: LayoutInstance): LayoutInstance {
   }
   if (instance.entity) {
     clean.entity = instance.entity;
+  }
+  if (
+    instance.relay !== undefined &&
+    Number.isInteger(instance.relay) &&
+    instance.relay >= 1 &&
+    instance.relay <= MAX_BUILTIN_RELAYS
+  ) {
+    clean.relay = instance.relay;
   }
   if (instance.title !== undefined) {
     clean.title = instance.title;
@@ -652,21 +884,107 @@ export function findFreeSpot(
   };
 }
 
+/** The ids of a screen's explicit `navigate` targets. */
+export function navTargets(screen: DraftScreen): string[] {
+  return screen.instances
+    .filter(
+      (instance) =>
+        instance.action === "navigate" && Boolean(instance.action_target),
+    )
+    .map((instance) => instance.action_target as string);
+}
+
+/** Whether one screen may navigate to another under the scope rules. */
+export function navTargetAllowed(
+  source: Pick<DraftScreen, "scope" | "owner_display_id">,
+  target: Pick<DraftScreen, "scope" | "owner_display_id" | "archived">,
+): boolean {
+  if (target.archived) {
+    return false;
+  }
+  if (source.scope === "global") {
+    return target.scope === "global";
+  }
+  return (
+    target.scope === "global" ||
+    (target.scope === "local" &&
+      Boolean(source.owner_display_id) &&
+      target.owner_display_id === source.owner_display_id)
+  );
+}
+
+/** Screens a display can add: global screens plus its own local screens. */
+export function screensForDisplay(
+  displayId: string,
+  screens: DraftScreen[],
+): DraftScreen[] {
+  return screens.filter((screen) =>
+    screenAllowedInDisplay(screen, displayId),
+  );
+}
+
+/** The display's carousel plus the transitive closure of navigate targets. */
+export function displayReachable(
+  display: Pick<DisplayConfig, "order">,
+  screens: DraftScreen[],
+): string[] {
+  const byId = new Map(screens.map((screen) => [screen.id, screen]));
+  const seen = new Set<string>();
+  const result: string[] = [];
+  const visit = (id: string) => {
+    if (seen.has(id)) {
+      return;
+    }
+    const screen = byId.get(id);
+    if (!screen || screen.archived) {
+      return;
+    }
+    seen.add(id);
+    result.push(id);
+    for (const target of navTargets(screen)) {
+      visit(target);
+    }
+  };
+  for (const id of display.order) {
+    visit(id);
+  }
+  return result;
+}
+
+/** Map screen id -> ids of displays whose reachable set includes it. */
+export function screenUsage(
+  displays: Record<string, DisplayConfig>,
+  screens: DraftScreen[],
+): Map<string, string[]> {
+  const usage = new Map<string, string[]>();
+  for (const display of Object.values(displays)) {
+    for (const id of displayReachable(display, screens)) {
+      const current = usage.get(id) ?? [];
+      current.push(display.id);
+      usage.set(id, current);
+    }
+  }
+  return usage;
+}
+
 export function validateLibrary(
   screens: DraftScreen[],
   displays: Record<string, DisplayConfig>,
   registry: Registry,
+  entryIds?: Set<string> | null,
 ): string[] {
   const errors: string[] = [];
   const maxScreens = maxDisplayScreens(registry);
+  const maxLibrary = maxLibraryScreens(registry);
   if (screens.length === 0) {
     errors.push("The library needs at least one screen.");
   }
-  if (screens.length > maxScreens) {
-    errors.push(`At most ${maxScreens} screens are allowed.`);
+  if (screens.length > maxLibrary) {
+    errors.push(`At most ${maxLibrary} screens are allowed in the library.`);
   }
   const ids = new Set<string>();
-  const screenIds = new Set(screens.map((screen) => screen.id));
+  const screenById = new Map(screens.map((screen) => [screen.id, screen]));
+  const screenIds = new Set(screenById.keys());
   const cardIds = new Set<string>();
   const components = componentMap(registry);
   for (const screen of screens) {
@@ -677,6 +995,35 @@ export function validateLibrary(
       errors.push(`Duplicate screen id "${screen.id}".`);
     }
     ids.add(screen.id);
+    if (screen.scope !== "global" && screen.scope !== "local") {
+      errors.push(`Screen "${screen.id}" has an invalid scope.`);
+    } else if (screen.scope === "global") {
+      if (screen.owner_display_id) {
+        errors.push(`Global screen "${screen.id}" cannot have an owner display.`);
+      }
+      if (screen.archived || screen.archived_from) {
+        errors.push(`Global screen "${screen.id}" cannot be archived.`);
+      }
+    } else {
+      if (!screen.owner_display_id) {
+        errors.push(`Local screen "${screen.id}" needs an owner display.`);
+      } else if (
+        !screen.archived &&
+        !Object.prototype.hasOwnProperty.call(
+          displays,
+          screen.owner_display_id,
+        )
+      ) {
+        errors.push(
+          `Local screen "${screen.id}" is owned by unknown display "${screen.owner_display_id}".`,
+        );
+      }
+      if (screen.archived_from && !screen.archived) {
+        errors.push(
+          `Screen "${screen.id}" has archived provenance but is not archived.`,
+        );
+      }
+    }
     if (screen.instances.length > registry.limits.max_instances) {
       errors.push(
         `"${screen.id}" has more than ${registry.limits.max_instances} instances.`,
@@ -720,6 +1067,7 @@ export function validateLibrary(
       const hasCard =
         instance.id !== undefined ||
         instance.entity !== undefined ||
+        instance.relay !== undefined ||
         instance.title !== undefined ||
         instance.subtitle !== undefined ||
         instance.action !== undefined ||
@@ -740,6 +1088,25 @@ export function validateLibrary(
           cardIds.add(instance.id);
         }
         const domain = entityDomain(instance.entity);
+        if (instance.relay !== undefined) {
+          if (component.name !== "main_light_card") {
+            errors.push(`${component.name} cannot use a built-in relay.`);
+          }
+          if (
+            !Number.isInteger(instance.relay) ||
+            instance.relay < 1 ||
+            instance.relay > MAX_BUILTIN_RELAYS
+          ) {
+            errors.push(
+              `${component.name} has an invalid built-in relay (expected 1..${MAX_BUILTIN_RELAYS}).`,
+            );
+          }
+          if (instance.entity) {
+            errors.push(
+              `${component.name} cannot use an entity and a built-in relay together.`,
+            );
+          }
+        }
         if (instance.entity) {
           const allowed = CARD_ENTITY_DOMAINS[component.name] ?? [];
           if (!/^[a-z][a-z0-9_]*\.[a-z0-9_]+$/.test(instance.entity)) {
@@ -769,8 +1136,30 @@ export function validateLibrary(
         ) {
           errors.push(`${component.name} has an invalid action.`);
         } else if (action === "navigate") {
-          if (!instance.action_target || !screenIds.has(instance.action_target)) {
-            errors.push(`${component.name} navigates to an unknown screen.`);
+          // Archived screens are read-only and can never be assembly targets,
+          // so their own navigation is not checked.
+          if (!screen.archived) {
+            const target = instance.action_target
+              ? screenById.get(instance.action_target)
+              : undefined;
+            if (
+              !instance.action_target ||
+              !screenIds.has(instance.action_target)
+            ) {
+              errors.push(`${component.name} navigates to an unknown screen.`);
+            } else if (!target) {
+              errors.push(`${component.name} navigates to an unknown screen.`);
+            } else if (target.archived) {
+              errors.push(
+                `${component.name} navigates to archived screen "${target.id}".`,
+              );
+            } else if (!navTargetAllowed(screen, target)) {
+              errors.push(
+                screen.scope === "global"
+                  ? `Global screen "${screen.id}" navigates to local screen "${target.id}".`
+                  : `${component.name} navigates to local screen "${target.id}" owned by another display.`,
+              );
+            }
           }
         } else if (action === "popup") {
           if (component.name !== "heating_card") {
@@ -791,7 +1180,9 @@ export function validateLibrary(
           }
 
         } else if (action !== "none") {
-          if (!instance.entity) {
+          if (instance.relay !== undefined) {
+            // A built-in relay is resolved to a switch entity at assembly.
+          } else if (!instance.entity) {
             errors.push(`${component.name} needs an entity for ${action}.`);
           } else if (!CARD_CONTROL_DOMAINS.has(domain ?? "")) {
             errors.push(`${component.name} cannot control a ${domain} entity.`);
@@ -826,8 +1217,36 @@ export function validateLibrary(
   }
 
   const maxReturn = maxReturnAfter(registry);
-  for (const [entryId, display] of Object.entries(displays)) {
-    const label = `Display "${entryId}"`;
+  const assignedPanels = new Map<string, string>();
+  for (const [key, display] of Object.entries(displays)) {
+    const label = `Display "${display.name || display.id || key}"`;
+    if (!display.id || display.id !== key || display.id.length > MAX_DISPLAY_ID) {
+      errors.push(
+        `Every display needs an id of at most ${MAX_DISPLAY_ID} characters matching its key.`,
+      );
+    }
+    if (!display.name.trim()) {
+      errors.push(`${label} needs a name.`);
+    } else if (display.name.length > MAX_DISPLAY_NAME) {
+      errors.push(`${label} has a name longer than ${MAX_DISPLAY_NAME} characters.`);
+    }
+    if (display.panel_entry_id) {
+      if (entryIds && !entryIds.has(display.panel_entry_id)) {
+        errors.push(
+          `${label} is assigned to a panel that is no longer paired. Choose Unassigned or assign another panel.`,
+        );
+      }
+      const other = assignedPanels.get(display.panel_entry_id);
+      if (other) {
+        errors.push(
+          `${label} and "${
+            displays[other]?.name ?? other
+          }" are assigned to the same panel.`,
+        );
+      } else {
+        assignedPanels.set(display.panel_entry_id, key);
+      }
+    }
     if (display.header.title.length > registry.limits.max_chrome_title) {
       errors.push(`${label} has a header title that is too long.`);
     }
@@ -839,10 +1258,23 @@ export function validateLibrary(
     }
     const seen = new Set<string>();
     for (const id of display.order) {
-      if (!screenIds.has(id)) {
+      const screen = screenById.get(id);
+      if (!screen) {
         errors.push(`${label} includes unknown screen "${id}".`);
       } else if (seen.has(id)) {
         errors.push(`${label} includes "${id}" more than once.`);
+      } else if (screen.archived) {
+        errors.push(`${label} includes archived screen "${id}".`);
+      } else if (!screenAllowedInDisplay(screen, key)) {
+        errors.push(
+          screen.scope === "local"
+            ? `${label} includes a local screen owned by "${
+                displays[screen.owner_display_id ?? ""]?.name ??
+                screen.owner_display_id ??
+                "another display"
+              }".`
+            : `${label} includes "${id}", which is not allowed.`,
+        );
       }
       seen.add(id);
     }
@@ -856,6 +1288,22 @@ export function validateLibrary(
     ) {
       errors.push(
         `${label} return timeout must be a whole number from 0 to ${maxReturn} seconds.`,
+      );
+    }
+    const reachable = displayReachable(display, screens);
+    if (reachable.length > maxScreens) {
+      errors.push(
+        `${label} uses ${reachable.length} screens including linked screens; the panel limit is ${maxScreens}.`,
+      );
+    }
+    const usesRelay = reachable.some((id) =>
+      (screenById.get(id)?.instances ?? []).some(
+        (instance) => instance.relay !== undefined,
+      ),
+    );
+    if (usesRelay && !display.panel_entry_id) {
+      errors.push(
+        `${label} uses a built-in relay but has no panel assigned.`,
       );
     }
   }

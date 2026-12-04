@@ -16,10 +16,10 @@ interface PaletteProps {
   selectedChrome: ChromeSlot | null;
   onChromeChange: (chrome: ChromeConfig) => void;
   onSelectChrome: (slot: ChromeSlot | null) => void;
-  onCreateDisplay: () => void;
   onAdd: (name: string) => void;
   onPreset: () => void;
   disabled: boolean;
+  readOnly?: boolean;
 }
 
 export function Palette({
@@ -29,10 +29,10 @@ export function Palette({
   selectedChrome,
   onChromeChange,
   onSelectChrome,
-  onCreateDisplay,
   onAdd,
   onPreset,
   disabled,
+  readOnly = false,
 }: PaletteProps) {
   const [query, setQuery] = useState("");
   const components = useMemo(() => {
@@ -80,7 +80,7 @@ export function Palette({
               <PaletteItem
                 key={component.name}
                 component={component}
-                disabled={disabled}
+                disabled={disabled || readOnly}
                 onAdd={onAdd}
               />
             ))
@@ -98,7 +98,7 @@ export function Palette({
             <input
               type="checkbox"
               checked={chrome.header.enabled}
-              disabled={disabled || !display}
+              disabled={disabled || readOnly || !display}
               onChange={(event) =>
                 onChromeChange({
                   ...chrome,
@@ -111,45 +111,29 @@ export function Palette({
           <button
             className="hp-button small ghost"
             onClick={() => onSelectChrome("header")}
-            disabled={disabled || !display || !chrome.header.enabled}
+            disabled={
+              disabled || readOnly || !display || !chrome.header.enabled
+            }
           >
             Edit
           </button>
         </div>
-        <div
-          className={`hp-chrome-row ${
-            selectedChrome === "display" ? "selected" : ""
-          }`}
-        >
-          <span className="hp-chrome-label">
-            Display
-            {display ? (
-              <small>
-                {display.order.length} screen
-                {display.order.length === 1 ? "" : "s"} · home {display.home}
-              </small>
-            ) : null}
-          </span>
-          <button
-            className="hp-button small ghost"
-            onClick={() =>
-              display ? onSelectChrome("display") : onCreateDisplay()
-            }
-            disabled={disabled}
-          >
-            {display ? "Edit" : "Create display"}
-          </button>
-        </div>
         <div className="hp-hint" style={{ marginTop: 8 }}>
           {display
-            ? "The display is this panel's carousel order and home screen. The header is shared by its screens."
-            : "This panel has no display yet. Create one to choose its carousel and home screen."}
+            ? `${display.name}: ${display.order.length} carousel screen${
+                display.order.length === 1 ? "" : "s"
+              }, home ${display.home || "unset"}. Edit composition in the Displays workspace.`
+            : "Open this screen from a display to edit that display's header and chrome."}
         </div>
       </div>
       {hasPreset ? (
         <div className="hp-card">
           <h3>Preset</h3>
-          <button className="hp-button small" onClick={onPreset} disabled={disabled}>
+          <button
+            className="hp-button small"
+            onClick={onPreset}
+            disabled={disabled || readOnly}
+          >
             Add home cards
           </button>
           <div className="hp-hint" style={{ marginTop: 8 }}>

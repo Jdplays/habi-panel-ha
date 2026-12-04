@@ -49,6 +49,8 @@ interface CanvasProps {
   onUpdate: (key: string, rect: Rect) => void;
   onAdd: (component: string, x: number, y: number) => void;
   onDuplicate: (key: string) => void;
+  readOnly?: boolean;
+  relayEntities?: Array<string | null>;
 }
 
 const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
@@ -119,6 +121,8 @@ export function Canvas({
   onUpdate,
   onAdd,
   onDuplicate,
+  readOnly = false,
+  relayEntities = [],
 }: CanvasProps) {
   const [drag, setDrag] = useState<DragState | null>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -196,7 +200,7 @@ export function Canvas({
     event.preventDefault();
     onSelect(instance.key);
     const component = components.get(instance.component);
-    if (!component || component.pinned) {
+    if (readOnly || !component || component.pinned) {
       return;
     }
     setDrag({
@@ -212,6 +216,9 @@ export function Canvas({
 
   const drop = (event: DragEvent) => {
     event.preventDefault();
+    if (readOnly) {
+      return;
+    }
     const name =
       event.dataTransfer.getData("application/x-habi-component") ||
       event.dataTransfer.getData("text/plain");
@@ -280,8 +287,9 @@ export function Canvas({
 
           {placed.length === 0 ? (
             <div className="hp-empty-card">
-              Drag a card from the palette onto the canvas, or add the home
-              preset.
+              {readOnly
+                ? "This archived screen has no cards."
+                : "Drag a card from the palette onto the canvas, or add the home preset."}
             </div>
           ) : null}
 
@@ -297,21 +305,30 @@ export function Canvas({
               subtitle: "Placeable component",
               header: component.name,
             };
+            const relayEntityId = instance.relay
+              ? (relayEntities[instance.relay - 1] ?? null)
+              : null;
             const entity = instance.entity
               ? entitiesById.get(instance.entity)
-              : undefined;
+              : relayEntityId
+                ? entitiesById.get(relayEntityId)
+                : undefined;
             const autoSubtitle =
               entity?.area_id && entity.area_id !== panelAreaId
                 ? (entity.area_name ?? "")
                 : "";
             const title =
-              instance.title?.trim() || entity?.name || preview.header;
+              instance.title?.trim() ||
+              entity?.name ||
+              (instance.relay ? `Relay ${instance.relay}` : preview.header);
             const subtitle =
               instance.subtitle !== undefined
                 ? instance.subtitle
                 : entity
                   ? autoSubtitle
-                  : preview.subtitle;
+                  : instance.relay
+                    ? relayEntityId ?? "Built-in relay"
+                    : preview.subtitle;
             return (
               <div
                 key={instance.key}
@@ -331,7 +348,9 @@ export function Canvas({
                 onPointerDown={(event) => startDrag(event, instance, "move")}
                 onDoubleClick={(event) => {
                   event.stopPropagation();
-                  onDuplicate(instance.key);
+                  if (!readOnly) {
+                    onDuplicate(instance.key);
+                  }
                 }}
                 aria-selected={selected}
                 role="button"
@@ -352,25 +371,30 @@ export function Canvas({
                     <div className="hp-instance-sub">{subtitle}</div>
                   ) : null}
                   <div className="hp-binding-chips">
-                    {!entity && PREVIEWS[component.name] ? (
+                    {instance.relay ? (
+                      <span className="hp-chip">
+                        <b>relay</b> {instance.relay}
+                      </span>
+                    ) : null}
+                    {!entity && !instance.relay && PREVIEWS[component.name] ? (
                       <span className="hp-chip">
                         <b>state</b> unavailable
                       </span>
                     ) : null}
                     {entity ? (
-                      <>
+                      <span className="hp-chip">
+                        <b>state</b> {entity.state}
+                      </span>
+                    ) : null}
+                    {entity || instance.relay ? (
+                      instance.action && instance.action !== "none" ? (
                         <span className="hp-chip">
-                          <b>state</b> {entity.state}
+                          <b>tap</b>{" "}
+                          {instance.action === "popup"
+                            ? `popup ${instance.popup ?? "heating"}`
+                            : instance.action.replace("_", " ")}
                         </span>
-                        {instance.action && instance.action !== "none" ? (
-                          <span className="hp-chip">
-                            <b>tap</b>{" "}
-                            {instance.action === "popup"
-                              ? `popup ${instance.popup ?? "heating"}`
-                              : instance.action.replace("_", " ")}
-                          </span>
-                        ) : null}
-                      </>
+                      ) : null
                     ) : (
                       Object.entries(instance.bindings ?? {}).map(
                         ([slot, subject]) => (
@@ -382,7 +406,7 @@ export function Canvas({
                     )}
                   </div>
                 </div>
-                {selected
+                {selected && !readOnly
                   ? HANDLES.map((handle) => (
                       <span
                         key={handle}

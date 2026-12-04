@@ -5,13 +5,11 @@ import {
   CARD_ENTITY_DOMAINS,
   CARD_TITLES,
   CHROME_HEADER_WIDGETS,
-  clamp,
   componentMap,
   componentSupportsEntity,
-  defaultReturnAfter,
   entityDomain,
-  maxDisplayScreens,
-  maxReturnAfter,
+  maxLibraryScreens,
+  navTargetAllowed,
   sanitizeScreenId,
 } from "../model";
 import type {
@@ -28,6 +26,7 @@ import type {
   Registry,
   ScreenChrome,
 } from "../types";
+import { ScopeBadge } from "./Badges";
 
 interface InspectorProps {
   registry: Registry;
@@ -38,16 +37,16 @@ interface InspectorProps {
   display: DisplayConfig | null;
   selectedChrome: ChromeSlot | null;
   screens: DraftScreen[];
+  displays: Record<string, DisplayConfig>;
   entities: EntityInfo[];
   panelAreaId: string | null;
   overlaps: boolean;
+  usageDisplayIds: string[];
+  relayEntities: Array<string | null>;
   onUpdate: (key: string, rect: Rect) => void;
   onCardChange: (key: string, patch: Partial<DraftInstance>) => void;
   onBinding: (key: string, slot: string, subject: string | null) => void;
   onChromeChange: (chrome: ChromeConfig) => void;
-  onDisplayChange: (display: DisplayConfig) => void;
-  onCreateDisplay: () => void;
-  onRemoveDisplay: () => void;
   onScreenChromeChange: (key: string, patch: ScreenChrome) => void;
   onSelectChrome: (slot: ChromeSlot | null) => void;
   onDelete: (key: string) => void;
@@ -55,6 +54,8 @@ interface InspectorProps {
   onRenameScreen: (key: string, id: string) => void;
   onDuplicateScreen: (key: string) => void;
   onDeleteScreen: (key: string) => void;
+  onPromoteScreen: (key: string) => void;
+  onRestoreScreen: (key: string, displayId: string) => void;
   onPreset: () => void;
 }
 
@@ -76,16 +77,16 @@ export function Inspector({
   display,
   selectedChrome,
   screens,
+  displays,
   entities,
   panelAreaId,
   overlaps,
+  usageDisplayIds,
+  relayEntities,
   onUpdate,
   onCardChange,
   onBinding,
   onChromeChange,
-  onDisplayChange,
-  onCreateDisplay,
-  onRemoveDisplay,
   onScreenChromeChange,
   onSelectChrome,
   onDelete,
@@ -93,29 +94,25 @@ export function Inspector({
   onRenameScreen,
   onDuplicateScreen,
   onDeleteScreen,
+  onPromoteScreen,
+  onRestoreScreen,
   onPreset,
 }: InspectorProps) {
   if (!screen) {
     return null;
   }
 
-  if (selectedChrome === "display") {
+  if (screen.archived) {
     return (
       <aside className="hp-inspector">
-        <DisplaySettings
-          registry={registry}
-          screens={screens}
-          display={display}
-          onChange={onDisplayChange}
-          onCreate={onCreateDisplay}
-          onRemove={onRemoveDisplay}
+        <ArchivedScreenSettings
+          screen={screen}
+          displays={displays}
+          onPromote={() => onPromoteScreen(screen.key)}
+          onRestore={(displayId) => onRestoreScreen(screen.key, displayId)}
+          onDuplicate={() => onDuplicateScreen(screen.key)}
+          onDelete={() => onDeleteScreen(screen.key)}
         />
-        <button
-          className="hp-button small ghost"
-          onClick={() => onSelectChrome(null)}
-        >
-          Done editing display
-        </button>
       </aside>
     );
   }
@@ -149,6 +146,32 @@ export function Inspector({
       <aside className="hp-inspector">
         <div className="hp-card">
           <h3>Screen</h3>
+          <div className="hp-screen-scope">
+            <ScopeBadge
+              screen={screen}
+              displayName={
+                screen.owner_display_id
+                  ? (displays[screen.owner_display_id]?.name ??
+                    screen.owner_display_id)
+                  : undefined
+              }
+            />
+            <span className="hp-hint">
+              {screen.scope === "global"
+                ? usageDisplayIds.length > 0
+                  ? `Used by ${usageDisplayIds.length} display${
+                      usageDisplayIds.length === 1 ? "" : "s"
+                    }: ${usageDisplayIds
+                      .map((id) => displays[id]?.name ?? id)
+                      .join(", ")}`
+                  : "Not used by any display."
+                : `Local to ${
+                    displays[screen.owner_display_id ?? ""]?.name ??
+                    screen.owner_display_id ??
+                    "an unknown display"
+                  }.`}
+            </span>
+          </div>
           <div className="hp-screen-settings">
             <div className="hp-field">
               <label htmlFor="hp-screen-id">Screen id</label>
@@ -171,7 +194,7 @@ export function Inspector({
               <button
                 className="hp-button small"
                 onClick={() => onDuplicateScreen(screen.key)}
-                disabled={screens.length >= registry.limits.max_screens}
+                disabled={screens.length >= maxLibraryScreens(registry)}
               >
                 Duplicate screen
               </button>
@@ -190,22 +213,12 @@ export function Inspector({
           screen={screen}
           onScreenChromeChange={onScreenChromeChange}
         />
-        {display ? null : (
-          <DisplaySettings
-            registry={registry}
-            screens={screens}
-            display={display}
-            onChange={onDisplayChange}
-            onCreate={onCreateDisplay}
-            onRemove={onRemoveDisplay}
-          />
-        )}
         <div className="hp-card">
           <h3>Getting started</h3>
           <p className="hp-hint" style={{ marginTop: 0 }}>
             Select a card on the canvas to edit its position, size, and
-            bindings. Select the header to edit shared chrome, or open the
-            display to order this panel's carousel.
+            bindings. Select the header to edit the display's chrome. Open the
+            screen from Displays to change its carousel, timeout, and panel.
           </p>
           <button className="hp-button small" onClick={onPreset}>
             Add home preset
@@ -251,7 +264,21 @@ export function Inspector({
   const domain = entityDomain(instance.entity);
   const controlDomain =
     entityDomain(instance.popup_entity) ?? domain;
-  const canControl = Boolean(domain && CARD_CONTROL_DOMAINS.has(domain));
+  const isRelay = instance.relay === 1 || instance.relay === 2;
+  const isLightCard = component.name === "main_light_card";
+  const canControl = Boolean(
+    isRelay || (domain && CARD_CONTROL_DOMAINS.has(domain)),
+  );
+  const relayEntityId = isRelay
+    ? (relayEntities[(instance.relay as number) - 1] ?? null)
+    : null;
+  const displayHasPanel = Boolean(display?.panel_entry_id);
+  const navigateOptions = screens.filter(
+    (item) =>
+      item.id !== screen.id &&
+      !item.archived &&
+      navTargetAllowed(screen, item),
+  );
   const action = instance.action ?? "none";
   const subtitleMode =
     instance.subtitle === undefined
@@ -279,10 +306,18 @@ export function Inspector({
       keepPopup;
     onCardChange(instance.key, {
       entity: entityId || undefined,
+      relay: undefined,
       action: keepAction ? currentAction : "none",
       action_target: keepAction ? instance.action_target : undefined,
       popup: keepAction ? instance.popup : undefined,
       popup_entity: keepAction ? instance.popup_entity : undefined,
+    });
+  };
+
+  const setRelay = (relay: 1 | 2) => {
+    onCardChange(instance.key, {
+      relay,
+      entity: undefined,
     });
   };
 
@@ -335,35 +370,106 @@ export function Inspector({
           <>
             <div className="hp-divider" />
             <h3 style={{ marginTop: 0 }}>Card content</h3>
-            <div className="hp-field">
-              <label htmlFor="hp-card-entity">Entity</label>
-              <EntityPicker
-                entities={entityOptions}
-                value={instance.entity}
-                onChange={setEntity}
-                allowEmpty
-                emptyLabel="No entity (demo bindings)"
-                placeholder="Unavailable — search to set"
-                ariaLabel="Card entity"
-              />
-              {entity ? (
-                <div className="hp-hint">
-                  {entity.state}
-                  {entity.area_name ? ` · ${entity.area_name}` : ""}
+            {isLightCard ? (
+              <div className="hp-field">
+                <label>Control source</label>
+                <div className="hp-control-source">
+                  <label className="hp-radio-row">
+                    <input
+                      type="radio"
+                      name={`hp-control-${instance.key}`}
+                      checked={!isRelay}
+                      onChange={() =>
+                        onCardChange(instance.key, { relay: undefined })
+                      }
+                    />
+                    Home Assistant entity
+                  </label>
+                  <label className="hp-radio-row">
+                    <input
+                      type="radio"
+                      name={`hp-control-${instance.key}`}
+                      checked={isRelay}
+                      onChange={() => setRelay(instance.relay ?? 1)}
+                    />
+                    Built-in relay
+                  </label>
                 </div>
-              ) : (
-                <div className="hp-hint">
-                  No entity selected — the card preview uses demo values.
+              </div>
+            ) : null}
+            {isRelay ? (
+              <div className="hp-field" style={{ marginTop: 8 }}>
+                <label>Built-in relay</label>
+                <div className="hp-relay-picker">
+                  {([1, 2] as const).map((index) => {
+                    const resolved = relayEntities[index - 1];
+                    return (
+                      <button
+                        type="button"
+                        key={index}
+                        className={`hp-relay-option ${
+                          instance.relay === index ? "active" : ""
+                        }`}
+                        onClick={() => setRelay(index)}
+                      >
+                        <span>Relay {index}</span>
+                        <small>
+                          {resolved
+                            ? resolved
+                            : displayHasPanel
+                              ? "Not exposed by this panel"
+                              : "Panel not assigned"}
+                        </small>
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
-            </div>
+                <div className="hp-hint">
+                  {relayEntityId
+                    ? `Resolves to ${relayEntityId} from the assigned panel.`
+                    : displayHasPanel
+                      ? "The assigned panel does not expose this relay entity yet."
+                      : display
+                        ? "This display has no panel. Publishing with a built-in relay is blocked until one is assigned."
+                        : "The relay is resolved from the assigned panel when a display is published."}
+                </div>
+              </div>
+            ) : (
+              <div className="hp-field" style={{ marginTop: 8 }}>
+                <label htmlFor="hp-card-entity">Entity</label>
+                <EntityPicker
+                  entities={entityOptions}
+                  value={instance.entity}
+                  onChange={setEntity}
+                  allowEmpty
+                  emptyLabel="No entity (demo bindings)"
+                  placeholder="Unavailable — search to set"
+                  ariaLabel="Card entity"
+                />
+                {entity ? (
+                  <div className="hp-hint">
+                    {entity.state}
+                    {entity.area_name ? ` · ${entity.area_name}` : ""}
+                  </div>
+                ) : (
+                  <div className="hp-hint">
+                    No entity selected — the card preview uses demo values.
+                  </div>
+                )}
+              </div>
+            )}
             <div className="hp-field" style={{ marginTop: 8 }}>
               <label htmlFor="hp-card-title">Title</label>
               <input
                 id="hp-card-title"
                 className="hp-input"
                 maxLength={48}
-                placeholder={entity?.name ?? CARD_TITLES[component.name] ?? ""}
+                placeholder={
+                  entity?.name ??
+                  (isRelay
+                    ? `Relay ${instance.relay ?? 1}`
+                    : (CARD_TITLES[component.name] ?? ""))
+                }
                 value={instance.title ?? ""}
                 onChange={(event) =>
                   onCardChange(instance.key, { title: event.target.value })
@@ -431,8 +537,7 @@ export function Inspector({
                     action: next,
                     action_target:
                       next === "navigate"
-                        ? (instance.action_target ??
-                          screens.find((item) => item.id !== screen.id)?.id)
+                        ? (instance.action_target ?? navigateOptions[0]?.id)
                         : undefined,
                     popup:
                       next === "popup"
@@ -524,19 +629,33 @@ export function Inspector({
                   }
                 >
                   <option value="">Choose a screen…</option>
-                  {screens
-                    .filter((item) => item.id !== screen.id)
-                    .map((item) => (
-                      <option value={item.id} key={item.key}>
-                        {item.id}
-                      </option>
-                    ))}
+                  {navigateOptions.map((item) => (
+                    <option value={item.id} key={item.key}>
+                      {item.id}
+                    </option>
+                  ))}
                 </select>
+                <div className="hp-hint">
+                  {screen.scope === "global"
+                    ? "A global screen can only navigate to other global screens."
+                    : `A local screen can navigate to global screens and ${
+                        screen.owner_display_id
+                          ? (displays[screen.owner_display_id]?.name ??
+                            screen.owner_display_id)
+                          : (display?.name ?? "this display's")
+                      } local screens.`}
+                </div>
+                {navigateOptions.length === 0 ? (
+                  <div className="hp-hint">
+                    No valid target screens yet.
+                  </div>
+                ) : null}
               </div>
             ) : null}
             <div className="hp-hint" style={{ marginTop: 8 }}>
               Home Assistant sends this card's live values and runs its tap
-              action. Bindings are ignored while an entity is set.
+              action. Bindings are ignored while an entity or built-in relay is
+              set.
             </div>
           </>
         ) : null}
@@ -585,7 +704,7 @@ export function Inspector({
         </div>
       </div>
 
-      {instance.entity ? null : (
+      {instance.entity || isRelay ? null : (
         <div className="hp-card">
           <h3>Bindings</h3>
           {component.bindings.length === 0 ? (
@@ -759,7 +878,7 @@ function EntityPicker({
   );
 }
 
-function ChromeSettings({
+export function ChromeSettings({
   chrome,
   registry,
   entities,
@@ -903,253 +1022,98 @@ function ChromeSettings({
   );
 }
 
-function DisplaySettings({
-  registry,
-  screens,
-  display,
-  onChange,
-  onCreate,
-  onRemove,
+function ArchivedScreenSettings({
+  screen,
+  displays,
+  onPromote,
+  onRestore,
+  onDuplicate,
+  onDelete,
 }: {
-  registry: Registry;
-  screens: DraftScreen[];
-  display: DisplayConfig | null;
-  onChange: (display: DisplayConfig) => void;
-  onCreate: () => void;
-  onRemove: () => void;
+  screen: DraftScreen;
+  displays: Record<string, DisplayConfig>;
+  onPromote: () => void;
+  onRestore: (displayId: string) => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
 }) {
-  const [addId, setAddId] = useState("");
-  const maxScreens = maxDisplayScreens(registry);
-  const maxReturn = maxReturnAfter(registry);
-  const defaultReturn = defaultReturnAfter(registry);
-
-  if (!display) {
-    return (
-      <div className="hp-card">
-        <div className="hp-instance-title">
-          <ha-icon icon="mdi:view-carousel" />
-          <div>
-            <strong>Display</strong>
-            <div className="hp-hint">No display for this panel</div>
-          </div>
-        </div>
-        <p className="hp-hint" style={{ marginTop: 0 }}>
-          Create a display to choose which library screens this panel swipes
-          through, and which one is home.
-        </p>
-        <button className="hp-button small" onClick={onCreate}>
-          Create display for this panel
-        </button>
-      </div>
-    );
-  }
-
-  const available = screens.filter(
-    (screen) => !display.order.includes(screen.id),
+  const displayList = useMemo(
+    () =>
+      Object.values(displays).sort((a, b) => a.name.localeCompare(b.name)),
+    [displays],
   );
-  const chosenAdd =
-    addId && available.some((screen) => screen.id === addId)
-      ? addId
-      : (available[0]?.id ?? "");
+  const [target, setTarget] = useState(displayList[0]?.id ?? "");
 
-  const commit = (patch: Partial<DisplayConfig>) => {
-    onChange({ ...display, ...patch });
-  };
-
-  const move = (index: number, offset: number) => {
-    const next = index + offset;
-    if (next < 0 || next >= display.order.length) {
-      return;
+  useEffect(() => {
+    if (!displayList.some((display) => display.id === target)) {
+      setTarget(displayList[0]?.id ?? "");
     }
-    const order = [...display.order];
-    [order[index], order[next]] = [order[next], order[index]];
-    commit({ order });
-  };
+  }, [displayList, target]);
 
-  const removeAt = (index: number) => {
-    if (display.order.length <= 1) {
-      return;
-    }
-    const removed = display.order[index];
-    const order = display.order.filter((_, position) => position !== index);
-    const home =
-      removed === display.home
-        ? order.includes("home")
-          ? "home"
-          : order[0]
-        : display.home;
-    commit({ order, home });
-  };
-
-  const addScreen = () => {
-    if (!chosenAdd || display.order.length >= maxScreens) {
-      return;
-    }
-    commit({ order: [...display.order, chosenAdd] });
-    setAddId("");
-  };
+  const owner = screen.owner_display_id
+    ? (displays[screen.owner_display_id]?.name ?? screen.owner_display_id)
+    : undefined;
 
   return (
     <div className="hp-card">
       <div className="hp-instance-title">
-        <ha-icon icon="mdi:view-carousel" />
+        <ha-icon icon="mdi:archive-outline" />
         <div>
-          <strong>Display</strong>
+          <strong>{screen.id}</strong>
           <div className="hp-hint">
-            {display.order.length} of {maxScreens} screens · home{" "}
-            {display.home || "unset"}
+            Archived {screen.archived_from ? `from ${screen.archived_from}` : "display"}
           </div>
         </div>
       </div>
-
-      <h3 style={{ marginTop: 4 }}>Carousel order</h3>
-      <div className="hp-display-list">
-        {display.order.map((id, index) => (
-          <div className="hp-display-item" key={`${id}-${index}`}>
-            <label className="hp-home-pick" title="Use as home screen">
-              <input
-                type="radio"
-                name="hp-display-home"
-                checked={display.home === id}
-                onChange={() => commit({ home: id })}
-                aria-label={`Use ${id} as the home screen`}
-              />
-              <span className="hp-display-index">{index + 1}</span>
-            </label>
-            <span className="hp-display-name">
-              {id}
-              {display.home === id ? (
-                <span className="hp-home-badge">Home</span>
-              ) : null}
-            </span>
-            <span className="hp-display-actions">
-              <button
-                className="hp-button small ghost"
-                aria-label={`Move ${id} up`}
-                onClick={() => move(index, -1)}
-                disabled={index === 0}
-              >
-                ↑
-              </button>
-              <button
-                className="hp-button small ghost"
-                aria-label={`Move ${id} down`}
-                onClick={() => move(index, 1)}
-                disabled={index === display.order.length - 1}
-              >
-                ↓
-              </button>
-              <button
-                className="hp-button small danger"
-                aria-label={`Remove ${id} from the display`}
-                onClick={() => removeAt(index)}
-                disabled={display.order.length <= 1}
-              >
-                Remove
-              </button>
-            </span>
-          </div>
-        ))}
+      <div className="hp-screen-scope">
+        <ScopeBadge screen={screen} />
+        <span className="hp-hint">
+          {owner ? `Originally local to ${owner}. ` : ""}
+          This screen is read-only and is not sent to any panel.
+        </span>
       </div>
-
-      <div className="hp-display-add">
+      <div className="hp-field" style={{ marginTop: 8 }}>
+        <label htmlFor="hp-archived-restore">Restore to display</label>
         <select
+          id="hp-archived-restore"
           className="hp-select"
-          aria-label="Screen to add to the display"
-          value={chosenAdd}
-          onChange={(event) => setAddId(event.target.value)}
-          disabled={available.length === 0}
+          value={target}
+          onChange={(event) => setTarget(event.target.value)}
+          disabled={displayList.length === 0}
         >
-          {available.length === 0 ? (
-            <option value="">All screens are already in this display</option>
+          {displayList.length === 0 ? (
+            <option value="">Create a display first</option>
           ) : (
-            available.map((screen) => (
-              <option value={screen.id} key={screen.key}>
-                {screen.id}
+            displayList.map((display) => (
+              <option value={display.id} key={display.id}>
+                {display.name}
               </option>
             ))
           )}
         </select>
+      </div>
+      <div className="hp-button-row" style={{ marginTop: 10 }}>
         <button
           className="hp-button small"
-          onClick={addScreen}
-          disabled={
-            !chosenAdd ||
-            available.length === 0 ||
-            display.order.length >= maxScreens
-          }
+          onClick={() => onRestore(target)}
+          disabled={!target}
         >
-          Add screen
+          Restore
+        </button>
+        <button className="hp-button small" onClick={onPromote}>
+          Promote to global
+        </button>
+        <button className="hp-button small ghost" onClick={onDuplicate}>
+          Duplicate
+        </button>
+        <button className="hp-button small danger" onClick={onDelete}>
+          Delete
         </button>
       </div>
       <div className="hp-hint" style={{ marginTop: 8 }}>
-        Swiping follows this order and clamps at both ends. Screens left off the
-        display stay in the library and are reachable through card navigate
-        actions.
+        Promote clears the display owner. Restore makes it local to the chosen
+        display. Both check that navigation targets are still valid.
       </div>
-
-      <div className="hp-divider" />
-      <h3 style={{ marginTop: 0 }}>Return to home</h3>
-      <div className="hp-timeout-row">
-        <input
-          className="hp-input"
-          type="number"
-          min={0}
-          max={maxReturn}
-          step={1}
-          value={display.return_after}
-          aria-label="Return to home timeout in seconds"
-          onChange={(event) => {
-            const value = Number.parseInt(event.target.value, 10);
-            if (!Number.isNaN(value)) {
-              commit({
-                return_after: clamp(Math.trunc(value), 0, maxReturn),
-              });
-            }
-          }}
-        />
-        <span className="hp-hint">seconds</span>
-      </div>
-      <div className="hp-quick-row">
-        {[0, 15, 30, 60].map((value) => (
-          <button
-            key={value}
-            className={`hp-button small ${
-              display.return_after === value ? "" : "ghost"
-            }`}
-            onClick={() => commit({ return_after: value })}
-          >
-            {value === 0 ? "Off" : `${value}s`}
-          </button>
-        ))}
-        <button
-          className="hp-button small ghost"
-          onClick={() => commit({ return_after: defaultReturn })}
-          disabled={display.return_after === defaultReturn}
-        >
-          Default
-        </button>
-      </div>
-      <div className="hp-hint">
-        After this many idle seconds on a non-home screen the panel slides home.
-        0 turns auto-return off. Any touch restarts the countdown.
-      </div>
-
-      <div className="hp-divider" />
-      <button
-        className="hp-button small danger"
-        onClick={() => {
-          if (
-            window.confirm(
-              "Remove this panel's display? The panel returns to its compiled-in default and its carousel assignment is discarded.",
-            )
-          ) {
-            onRemove();
-          }
-        }}
-      >
-        Remove display
-      </button>
     </div>
   );
 }

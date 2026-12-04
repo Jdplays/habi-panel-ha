@@ -1,5 +1,7 @@
 export type BindingType = "int" | "string" | "float";
 
+export type ScreenScope = "global" | "local";
+
 export type Size = [number, number];
 
 export interface BindingSlot {
@@ -64,6 +66,8 @@ export interface LayoutInstance {
   pinned?: boolean;
   id?: string;
   entity?: string;
+  /** Built-in panel relay index; only valid on main_light_card. */
+  relay?: 1 | 2;
   title?: string;
   subtitle?: string;
   action?: CardAction;
@@ -107,8 +111,13 @@ export interface ScreenChrome {
   header?: boolean;
 }
 
-/** One panel's carousel assignment inside the shared library. */
+/** One logical display's composition inside the shared library. */
 export interface DisplayConfig {
+  /** Stable display id; also the key in `LibraryDocument.displays`. */
+  id: string;
+  name: string;
+  /** Soft link to a paired panel entry; null when unassigned. */
+  panel_entry_id: string | null;
   order: string[];
   home: string;
   return_after: number;
@@ -122,10 +131,18 @@ export interface PanelDisplay {
   return_after: number;
 }
 
-export interface LayoutScreen {
+/** A screen as it travels to the panel (no library-only scope fields). */
+export interface PanelScreen {
   id: string;
   instances: LayoutInstance[];
   chrome?: ScreenChrome;
+}
+
+export interface LayoutScreen extends PanelScreen {
+  scope: ScreenScope;
+  owner_display_id?: string;
+  archived?: boolean;
+  archived_from?: string;
 }
 
 export interface LayoutDocument {
@@ -134,10 +151,10 @@ export interface LayoutDocument {
   device: string;
   chrome?: ChromeConfig;
   display?: PanelDisplay;
-  screens: LayoutScreen[];
+  screens: PanelScreen[];
 }
 
-/** The integration's shared screen library and per-panel displays. */
+/** The integration's shared screen library and logical displays (schema 2). */
 export interface LibraryDocument {
   schema_version: number;
   revision: number;
@@ -154,6 +171,19 @@ export interface LibrarySaveResult extends LibraryGetResult {
   results: Record<string, { pushed: boolean; revision: number }>;
 }
 
+/** `library/reset` uses the same envelope as save, with optional results. */
+export interface LibraryResetResult extends LibrarySaveResult {}
+
+/** Result of a library operation that may create a screen. */
+export interface LibraryOperationResult extends LibrarySaveResult {
+  screen_id?: string;
+}
+
+export interface RelayInfo {
+  index: 1 | 2;
+  entity_id: string;
+}
+
 export interface LayoutState {
   connected: boolean;
   applied_revision: number | null;
@@ -168,8 +198,11 @@ export interface PanelInfo extends LayoutState {
   device_id: string;
   has_layout: boolean;
   is_reset: boolean;
-  /** Present on library/get and library/save panel rows. */
+  /** Library panel rows carry the display assignment and relay entities. */
+  online?: boolean;
+  assigned_display_id?: string | null;
   display?: DisplayConfig | null;
+  relays?: RelayInfo[];
 }
 
 export interface PanelsResult {
@@ -187,6 +220,10 @@ export interface DraftInstance extends LayoutInstance {
 export interface DraftScreen {
   key: string;
   id: string;
+  scope: ScreenScope;
+  owner_display_id?: string;
+  archived?: boolean;
+  archived_from?: string;
   instances: DraftInstance[];
   chrome?: ScreenChrome;
 }
