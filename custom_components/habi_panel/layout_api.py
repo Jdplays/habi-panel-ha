@@ -8,7 +8,6 @@ services, so validation and revision assignment cannot diverge.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import voluptuous as vol
@@ -39,6 +38,18 @@ SAVE_SCHEMA: Any = {
 RESET_SCHEMA: Any = {
     vol.Required("type"): const.WS_TYPE_LAYOUT_RESET,
     vol.Required("entry_id"): cv.string,
+}
+
+LIBRARY_GET_SCHEMA: Any = {vol.Required("type"): const.WS_TYPE_LIBRARY_GET}
+
+LIBRARY_SAVE_SCHEMA: Any = {
+    vol.Required("type"): const.WS_TYPE_LIBRARY_SAVE,
+    vol.Required("library"): dict,
+}
+
+LIBRARY_RESET_SCHEMA: Any = {
+    vol.Required("type"): const.WS_TYPE_LIBRARY_RESET,
+    vol.Optional("entry_id"): cv.string,
 }
 
 
@@ -132,28 +143,55 @@ async def ws_list_panels(
 ) -> None:
     """List paired panels with the live state the editor needs."""
     manager: SessionManager = hass.data[const.DOMAIN]
-    entries: list[ConfigEntry] = list(hass.config_entries.async_entries(const.DOMAIN))
-    documents = await asyncio.gather(
-        *(manager.async_get_layout(entry) for entry in entries)
-    )
-    connection.send_result(
-        msg["id"],
-        {
-            "entries": [
-                {
-                    "entry_id": entry.entry_id,
-                    "name": entry.title,
-                    "device_id": entry.data.get(const.CONF_DEVICE_ID),
-                    **manager.layout_state(entry.entry_id),
-                    "has_layout": document is not None,
-                    "is_reset": await manager.layout_store.async_is_reset(
-                        entry.entry_id
-                    ),
-                }
-                for entry, document in zip(entries, documents, strict=True)
-            ]
-        },
-    )
+    result = await manager.async_get_library()
+    connection.send_result(msg["id"], {"entries": result["panels"]})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(LIBRARY_GET_SCHEMA)
+@websocket_api.async_response
+async def ws_get_library(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return the shared screen library plus per-panel display assignments."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    connection.send_result(msg["id"], await manager.async_get_library())
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(LIBRARY_SAVE_SCHEMA)
+@websocket_api.async_response
+async def ws_save_library(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Validate, store, and publish the shared library to every panel."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    try:
+        result = await manager.async_save_library(msg["library"])
+    except LayoutError as err:
+        connection.send_error(
+            msg["id"], websocket_api.const.ERR_INVALID_FORMAT, str(err)
+        )
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(LIBRARY_RESET_SCHEMA)
+@websocket_api.async_response
+async def ws_reset_library(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Remove one display assignment, or clear the whole library."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    result = await manager.async_reset_library(msg.get("entry_id"))
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.require_admin
@@ -182,6 +220,9 @@ async def ws_get_registry(
                 "max_chrome_title": const.MAX_CARD_TEXT,
                 "max_chrome_icon": const.MAX_CHROME_ICON,
                 "chrome_header_widgets": list(const.CHROME_HEADER_WIDGETS),
+                "default_return_after": const.DEFAULT_RETURN_AFTER,
+                "max_return_after": const.MAX_RETURN_AFTER,
+                "max_library_screens": const.MAX_LIBRARY_SCREENS,
             },
         },
     )
@@ -193,4 +234,7 @@ async def async_register_layout_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_save_layout)
     websocket_api.async_register_command(hass, ws_reset_layout)
     websocket_api.async_register_command(hass, ws_list_panels)
+    websocket_api.async_register_command(hass, ws_get_library)
+    websocket_api.async_register_command(hass, ws_save_library)
+    websocket_api.async_register_command(hass, ws_reset_library)
     websocket_api.async_register_command(hass, ws_get_registry)

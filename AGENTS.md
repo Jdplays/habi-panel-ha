@@ -8,7 +8,10 @@ This repository contains the Home Assistant side of Habi Panel.
   - `__init__.py` manages setup and unloading.
   - `config_flow.py` handles UI configuration.
   - `pairing.py` manages panel pairing and credentials.
-  - `session.py` implements authenticated WebSocket sessions.
+  - `session.py` implements authenticated WebSocket sessions and per-panel layout delivery.
+  - `layout.py` validates panel documents, including the `display` carousel.
+  - `library.py` stores the shared screen library and per-panel display assignments.
+  - `layout_api.py` exposes the admin editor WebSocket commands.
   - `demo_services.py` polls the standalone notification/time demo services.
   - `cards.py` describes the per-card entity/title/action metadata.
   - `state.py` formats Home Assistant entity values for placed cards.

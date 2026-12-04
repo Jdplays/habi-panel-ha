@@ -1,19 +1,24 @@
 import type {
   ChromeConfig,
+  ChromeHeader,
   ChromeHeaderWidget,
-  ChromeSlot,
-  ChromeTab,
   ChromeWidgets,
   ComponentInfo,
+  DisplayConfig,
   DraftInstance,
   DraftScreen,
   LayoutDocument,
   LayoutInstance,
   LayoutScreen,
+  LibraryDocument,
   Rect,
   Registry,
   ScreenChrome,
 } from "./types";
+
+export const DEFAULT_RETURN_AFTER = 30;
+export const MAX_RETURN_AFTER = 3600;
+export const DEFAULT_MAX_DISPLAY_SCREENS = 8;
 
 let counter = 0;
 
@@ -50,31 +55,6 @@ export const CHROME_HEADER_WIDGETS: Array<{
   { id: "timers", label: "Timers" },
 ];
 
-export const CHROME_ICONS: Array<{ id: string; label: string; mdi: string }> = [
-  { id: "home", label: "Home", mdi: "mdi:home" },
-  { id: "rooms", label: "Rooms / grid", mdi: "mdi:view-grid" },
-  { id: "scenes", label: "Scenes / layers", mdi: "mdi:layers" },
-  { id: "cameras", label: "Camera", mdi: "mdi:video" },
-  { id: "lights", label: "Light", mdi: "mdi:lightbulb" },
-  { id: "climate", label: "Heating", mdi: "mdi:fire" },
-  { id: "blinds", label: "Blinds", mdi: "mdi:blinds" },
-  { id: "settings", label: "Settings", mdi: "mdi:cog" },
-  { id: "star", label: "Star", mdi: "mdi:star" },
-  { id: "music", label: "Music", mdi: "mdi:music" },
-  { id: "lock", label: "Lock", mdi: "mdi:lock" },
-  { id: "power", label: "Power", mdi: "mdi:power" },
-  { id: "clock", label: "Clock", mdi: "mdi:clock-outline" },
-  { id: "calendar", label: "Calendar", mdi: "mdi:calendar" },
-  { id: "dashboard", label: "Dashboard", mdi: "mdi:view-dashboard" },
-  { id: "user", label: "User", mdi: "mdi:account" },
-];
-
-const CHROME_ICON_IDS = new Set(CHROME_ICONS.map((icon) => icon.id));
-
-export function chromeIconMdi(icon: string): string {
-  return CHROME_ICONS.find((item) => item.id === icon)?.mdi ?? "mdi:circle";
-}
-
 export function defaultChromeWidgets(): ChromeWidgets {
   return {
     title: true,
@@ -86,19 +66,6 @@ export function defaultChromeWidgets(): ChromeWidgets {
     notifications: true,
     timers: true,
   };
-}
-
-export function defaultTabIcon(target: string): string {
-  const key = target.toLowerCase();
-  if (key.includes("home")) return "home";
-  if (key.includes("room")) return "rooms";
-  if (key.includes("scene")) return "scenes";
-  if (key.includes("camera")) return "cameras";
-  if (key.includes("light")) return "lights";
-  if (key.includes("heat") || key.includes("climate")) return "climate";
-  if (key.includes("blind") || key.includes("cover")) return "blinds";
-  if (key.includes("setting")) return "settings";
-  return "dashboard";
 }
 
 export function uid(prefix: string): string {
@@ -135,32 +102,21 @@ export function componentMap(registry: Registry): Map<string, ComponentInfo> {
 }
 
 export const HEADER_COMPONENT = "context_header";
-export const FOOTER_COMPONENT = "navigation_dock";
-
-export function chromeSlotForComponent(name: string): ChromeSlot | null {
-  if (name === HEADER_COMPONENT) {
-    return "header";
-  }
-  if (name === FOOTER_COMPONENT) {
-    return "footer";
-  }
-  return null;
-}
+/** Legacy pinned dock; parsed out of old documents but never emitted. */
+export const LEGACY_DOCK_COMPONENT = "navigation_dock";
 
 export function isChromeComponent(name: string): boolean {
-  return chromeSlotForComponent(name) !== null;
+  return name === HEADER_COMPONENT || name === LEGACY_DOCK_COMPONENT;
 }
 
 export interface ChromeVisibility {
   header: boolean;
-  footer: boolean;
 }
 
 export interface ChromeMetrics {
   top: number;
   bottom: number;
   topComponents: ComponentInfo[];
-  bottomComponents: ComponentInfo[];
 }
 
 export function chromeVisible(
@@ -169,121 +125,138 @@ export function chromeVisible(
 ): ChromeVisibility {
   return {
     header: chrome.header.enabled && screen?.chrome?.header !== false,
-    footer: chrome.footer.enabled && screen?.chrome?.footer !== false,
   };
 }
 
 export function chromeMetrics(
   registry: Registry,
-  visible: ChromeVisibility = { header: true, footer: true },
+  visible: ChromeVisibility = { header: true },
 ): ChromeMetrics {
   const pinned = registry.components.filter(
     (component) => component.placeable && component.pinned,
   );
   const topComponents = pinned.filter(
-    (component) => chromeSlotForComponent(component.name) === "header",
-  );
-  const bottomComponents = pinned.filter(
-    (component) => chromeSlotForComponent(component.name) === "footer",
+    (component) => component.name === HEADER_COMPONENT,
   );
   return {
     top: visible.header
       ? Math.max(0, ...topComponents.map((c) => c.default_size?.[1] ?? 0))
       : 0,
-    bottom: visible.footer
-      ? Math.max(0, ...bottomComponents.map((c) => c.default_size?.[1] ?? 0))
-      : 0,
+    // Screens are full height: there is no bottom chrome band.
+    bottom: 0,
     topComponents,
-    bottomComponents,
   };
 }
 
-export function chromeTabLabel(id: string): string {
-  const label = id
-    .replace(/[_-]+/g, " ")
-    .trim()
-    .replace(/\b\w/g, (letter) => letter.toUpperCase());
-  return (label || "Screen").slice(0, 24);
+export function defaultChromeHeader(): ChromeHeader {
+  return { enabled: true, title: "", widgets: defaultChromeWidgets() };
 }
 
-export function defaultChrome(screens: Array<{ id: string }> = []): ChromeConfig {
+export function defaultChrome(): ChromeConfig {
+  return { header: defaultChromeHeader() };
+}
+
+export function normalizeHeader(
+  raw: Partial<ChromeHeader> | null | undefined,
+): ChromeHeader {
+  const source = raw ?? {};
   return {
-    header: { enabled: true, title: "", widgets: defaultChromeWidgets() },
-    footer: {
-      enabled: true,
-      tabs: screens.slice(0, 4).map((screen) => ({
-        label: chromeTabLabel(screen.id),
-        target: screen.id,
-        icon: defaultTabIcon(screen.id),
-      })),
-    },
+    enabled: typeof source.enabled === "boolean" ? source.enabled : true,
+    title: typeof source.title === "string" ? source.title : "",
+    widgets: { ...defaultChromeWidgets(), ...(source.widgets ?? {}) },
+    ...(source.weather_entity
+      ? { weather_entity: source.weather_entity }
+      : {}),
+    ...(source.indoor_entity ? { indoor_entity: source.indoor_entity } : {}),
+    ...(source.outdoor_entity ? { outdoor_entity: source.outdoor_entity } : {}),
   };
 }
 
-function sanitizeTabs(tabs: ChromeTab[], screens: Array<{ id: string }>): ChromeTab[] {
-  const ids = new Set(screens.map((screen) => screen.id));
+export function normalizeChrome(
+  chrome: Partial<ChromeConfig> | null | undefined,
+): ChromeConfig {
+  return { header: normalizeHeader(chrome?.header) };
+}
+
+export function maxDisplayScreens(registry?: Registry | null): number {
+  return (
+    registry?.limits.max_library_screens ??
+    registry?.limits.max_screens ??
+    DEFAULT_MAX_DISPLAY_SCREENS
+  );
+}
+
+export function maxReturnAfter(registry?: Registry | null): number {
+  return registry?.limits.max_return_after ?? MAX_RETURN_AFTER;
+}
+
+export function defaultReturnAfter(registry?: Registry | null): number {
+  return registry?.limits.default_return_after ?? DEFAULT_RETURN_AFTER;
+}
+
+export function defaultDisplayOrder(
+  screens: Array<{ id: string }>,
+  registry?: Registry | null,
+): string[] {
+  return screens
+    .slice(0, maxDisplayScreens(registry))
+    .map((screen) => screen.id);
+}
+
+export function defaultDisplayHome(order: string[]): string {
+  return order.includes("home") ? "home" : (order[0] ?? "");
+}
+
+export function defaultDisplay(
+  screens: Array<{ id: string }>,
+  registry?: Registry | null,
+  header?: ChromeHeader,
+): DisplayConfig {
+  const order = defaultDisplayOrder(screens, registry);
+  return {
+    order,
+    home: defaultDisplayHome(order),
+    return_after: defaultReturnAfter(registry),
+    header: header ?? defaultChromeHeader(),
+  };
+}
+
+export function normalizeDisplay(
+  display: Partial<DisplayConfig> | null | undefined,
+  screens: Array<{ id: string }>,
+  registry?: Registry | null,
+): DisplayConfig {
+  const known = new Set(screens.map((screen) => screen.id));
+  const maxScreens = maxDisplayScreens(registry);
   const seen = new Set<string>();
-  const clean: ChromeTab[] = [];
-  for (const tab of tabs) {
-    if (!tab || !ids.has(tab.target) || seen.has(tab.target)) {
-      continue;
-    }
-    seen.add(tab.target);
-    clean.push({
-      label: (tab.label || chromeTabLabel(tab.target)).slice(0, 24),
-      target: tab.target,
-      icon: CHROME_ICON_IDS.has(tab.icon)
-        ? tab.icon
-        : defaultTabIcon(tab.target),
-    });
-    if (clean.length >= 4) {
-      break;
+  const order: string[] = [];
+  for (const id of display?.order ?? []) {
+    if (typeof id === "string" && known.has(id) && !seen.has(id)) {
+      seen.add(id);
+      order.push(id);
+      if (order.length >= maxScreens) {
+        break;
+      }
     }
   }
-  return clean;
-}
-
-function normalizeChrome(chrome: ChromeConfig | undefined, screens: Array<{ id: string }>): ChromeConfig {
-  const fallback = defaultChrome(screens);
-  const widgets = { ...defaultChromeWidgets(), ...(chrome?.header?.widgets ?? {}) };
+  if (order.length === 0) {
+    order.push(
+      ...screens.slice(0, maxScreens).map((screen) => screen.id),
+    );
+  }
+  const home =
+    display?.home && order.includes(display.home)
+      ? display.home
+      : defaultDisplayHome(order);
+  const rawReturn = Number(display?.return_after);
+  const returnAfter = Number.isFinite(rawReturn)
+    ? clamp(Math.round(rawReturn), 0, maxReturnAfter(registry))
+    : defaultReturnAfter(registry);
   return {
-    header: {
-      enabled: chrome?.header?.enabled ?? fallback.header.enabled,
-      title: chrome?.header?.title ?? "",
-      widgets,
-      ...(chrome?.header?.weather_entity
-        ? { weather_entity: chrome.header.weather_entity }
-        : {}),
-      ...(chrome?.header?.indoor_entity
-        ? { indoor_entity: chrome.header.indoor_entity }
-        : {}),
-      ...(chrome?.header?.outdoor_entity
-        ? { outdoor_entity: chrome.header.outdoor_entity }
-        : {}),
-    },
-    footer: {
-      enabled: chrome?.footer?.enabled ?? fallback.footer.enabled,
-      tabs: sanitizeTabs(chrome?.footer?.tabs ?? fallback.footer.tabs, screens),
-    },
-  };
-}
-
-function legacyChrome(
-  rawScreens: LayoutScreen[],
-  screens: Array<{ id: string }>,
-): ChromeConfig {
-  const header = rawScreens.some((screen) =>
-    screen.instances.some((instance) => instance.component === HEADER_COMPONENT),
-  );
-  const footer = rawScreens.some((screen) =>
-    screen.instances.some((instance) => instance.component === FOOTER_COMPONENT),
-  );
-  return {
-    header: { enabled: header, title: "", widgets: defaultChromeWidgets() },
-    footer: {
-      enabled: footer,
-      tabs: footer ? defaultChrome(screens).footer.tabs : [],
-    },
+    order,
+    home,
+    return_after: returnAfter,
+    header: normalizeHeader(display?.header),
   };
 }
 
@@ -357,32 +330,35 @@ export function sanitizeScreenId(value: string): string {
 export interface ParsedDocument {
   screens: DraftScreen[];
   chrome: ChromeConfig;
+  display: DisplayConfig;
 }
 
-export function fromDocument(document: LayoutDocument): ParsedDocument {
+export interface ParsedLibrary {
+  screens: DraftScreen[];
+  displays: Record<string, DisplayConfig>;
+}
+
+type RawScreen = LayoutScreen & {
+  chrome?: { header?: boolean };
+};
+
+function parseScreens(rawScreens: LayoutScreen[], legacy: boolean): DraftScreen[] {
   const used = new Set(
-    document.screens.flatMap((screen) =>
+    rawScreens.flatMap((screen) =>
       screen.instances
         .map((instance) => instance.id)
         .filter((id): id is string => Boolean(id)),
     ),
   );
-  const legacy = !document.chrome;
   const legacyHeader =
     legacy &&
-    document.screens.some((screen) =>
+    rawScreens.some((screen) =>
       screen.instances.some(
         (instance) => instance.component === HEADER_COMPONENT,
       ),
     );
-  const legacyFooter =
-    legacy &&
-    document.screens.some((screen) =>
-      screen.instances.some(
-        (instance) => instance.component === FOOTER_COMPONENT,
-      ),
-    );
-  const screens = document.screens.map((screen) => {
+  return rawScreens.map((screen) => {
+    const raw = screen as RawScreen;
     const draft: DraftScreen = {
       key: uid("screen"),
       id: screen.id,
@@ -404,70 +380,152 @@ export function fromDocument(document: LayoutDocument): ParsedDocument {
           };
         }),
     };
-    if (screen.chrome) {
-      draft.chrome = { ...screen.chrome };
-    } else if (legacy) {
-      const override: ScreenChrome = {};
-      if (
-        legacyHeader &&
-        !screen.instances.some(
-          (instance) => instance.component === HEADER_COMPONENT,
-        )
-      ) {
-        override.header = false;
-      }
-      if (
-        legacyFooter &&
-        !screen.instances.some(
-          (instance) => instance.component === FOOTER_COMPONENT,
-        )
-      ) {
-        override.footer = false;
-      }
-      if (override.header !== undefined || override.footer !== undefined) {
-        draft.chrome = override;
-      }
+    if (typeof raw.chrome?.header === "boolean") {
+      draft.chrome = { header: raw.chrome.header };
+    } else if (
+      legacy &&
+      legacyHeader &&
+      !screen.instances.some(
+        (instance) => instance.component === HEADER_COMPONENT,
+      )
+    ) {
+      // Old documents pinned the header on the screens that had it.
+      draft.chrome = { header: false };
     }
     return draft;
   });
+}
+
+function cleanScreens(screens: DraftScreen[]): LayoutScreen[] {
+  return screens.map((screen) => {
+    const clean: LayoutScreen = {
+      id: screen.id,
+      instances: screen.instances
+        .filter(
+          (instance) =>
+            !instance.pinned && !isChromeComponent(instance.component),
+        )
+        .map(stripDraft),
+    };
+    if (screen.chrome?.header === false) {
+      clean.chrome = { header: false };
+    }
+    return clean;
+  });
+}
+
+export function fromDocument(document: LayoutDocument): ParsedDocument {
+  const screens = parseScreens(document.screens, !document.chrome);
   const chrome = document.chrome
-    ? normalizeChrome(document.chrome, screens)
-    : legacyChrome(document.screens, screens);
-  return { screens, chrome };
+    ? normalizeChrome(document.chrome)
+    : {
+        header: {
+          ...defaultChromeHeader(),
+          enabled: document.screens.some((screen) =>
+            screen.instances.some(
+              (instance) => instance.component === HEADER_COMPONENT,
+            ),
+          ),
+        },
+      };
+  const rawDisplay = document.display;
+  const display: DisplayConfig = rawDisplay
+    ? {
+        order: rawDisplay.order,
+        home: rawDisplay.home,
+        return_after: rawDisplay.return_after,
+        header: chrome.header,
+      }
+    : defaultDisplay(screens, null, chrome.header);
+  return {
+    screens,
+    chrome,
+    display: normalizeDisplay(display, screens),
+  };
+}
+
+export function fromLibrary(
+  document: LibraryDocument,
+  registry?: Registry | null,
+): ParsedLibrary {
+  const screens = parseScreens(document.screens ?? [], false);
+  const displays: Record<string, DisplayConfig> = {};
+  for (const [entryId, raw] of Object.entries(document.displays ?? {})) {
+    displays[entryId] = normalizeDisplay(raw, screens, registry);
+  }
+  return { screens, displays };
+}
+
+function cleanDisplays(
+  displays: Record<string, DisplayConfig>,
+  screens: DraftScreen[],
+  registry?: Registry | null,
+): Record<string, DisplayConfig> {
+  const known = new Set(screens.map((screen) => screen.id));
+  const maxScreens = maxDisplayScreens(registry);
+  const maxReturn = maxReturnAfter(registry);
+  const clean: Record<string, DisplayConfig> = {};
+  for (const [entryId, display] of Object.entries(displays)) {
+    const seen = new Set<string>();
+    const order: string[] = [];
+    for (const id of display.order) {
+      if (known.has(id) && !seen.has(id)) {
+        seen.add(id);
+        order.push(id);
+        if (order.length >= maxScreens) {
+          break;
+        }
+      }
+    }
+    if (order.length === 0) {
+      continue;
+    }
+    const home = order.includes(display.home)
+      ? display.home
+      : order.includes("home")
+        ? "home"
+        : order[0];
+    clean[entryId] = {
+      order,
+      home,
+      return_after: clamp(Math.round(display.return_after), 0, maxReturn),
+      header: normalizeHeader(display.header),
+    };
+  }
+  return clean;
+}
+
+export function toLibrary(
+  screens: DraftScreen[],
+  displays: Record<string, DisplayConfig>,
+  revision = 0,
+  registry?: Registry | null,
+): LibraryDocument {
+  return {
+    schema_version: 1,
+    revision,
+    screens: cleanScreens(screens),
+    displays: cleanDisplays(displays, screens, registry),
+  };
 }
 
 export function toDocument(
   screens: DraftScreen[],
   base: LayoutDocument | null,
   device: string,
-  chrome: ChromeConfig,
+  display: DisplayConfig,
 ): LayoutDocument {
-  const cleanScreens: LayoutScreen[] = screens.map((screen) => {
-    const clean: LayoutScreen = {
-      id: screen.id,
-      instances: screen.instances
-        .filter(
-          (instance) => !instance.pinned && !isChromeComponent(instance.component),
-        )
-        .map(stripDraft),
-    };
-    if (screen.chrome?.header === false || screen.chrome?.footer === false) {
-      clean.chrome = {};
-      if (screen.chrome.header === false) {
-        clean.chrome.header = false;
-      }
-      if (screen.chrome.footer === false) {
-        clean.chrome.footer = false;
-      }
-    }
-    return clean;
-  });
   return {
     schema_version: base?.schema_version ?? 1,
     revision: base?.revision ?? 1,
     device,
-    chrome: normalizeChrome(chrome, screens),
-    screens: cleanScreens,
+    chrome: { header: normalizeHeader(display.header) },
+    display: {
+      order: display.order,
+      home: display.home,
+      return_after: display.return_after,
+    },
+    screens: cleanScreens(screens),
   };
 }
 
@@ -594,47 +652,21 @@ export function findFreeSpot(
   };
 }
 
-export function validateDraft(
+export function validateLibrary(
   screens: DraftScreen[],
+  displays: Record<string, DisplayConfig>,
   registry: Registry,
-  chrome: ChromeConfig,
 ): string[] {
   const errors: string[] = [];
+  const maxScreens = maxDisplayScreens(registry);
   if (screens.length === 0) {
-    errors.push("The document needs at least one screen.");
+    errors.push("The library needs at least one screen.");
   }
-  if (screens.length > registry.limits.max_screens) {
-    errors.push(`At most ${registry.limits.max_screens} screens are allowed.`);
+  if (screens.length > maxScreens) {
+    errors.push(`At most ${maxScreens} screens are allowed.`);
   }
   const ids = new Set<string>();
   const screenIds = new Set(screens.map((screen) => screen.id));
-  if (chrome.header.title.length > registry.limits.max_chrome_title) {
-    errors.push("The header title is too long.");
-  }
-  if (chrome.footer.tabs.length > registry.limits.max_chrome_tabs) {
-    errors.push(
-      `The footer can have at most ${registry.limits.max_chrome_tabs} tabs.`,
-    );
-  }
-  const tabTargets = new Set<string>();
-  for (const tab of chrome.footer.tabs) {
-    if (!tab.label.trim()) {
-      errors.push("Every footer tab needs a label.");
-    } else if (tab.label.length > registry.limits.max_chrome_tab_label) {
-      errors.push(`The footer tab label "${tab.label}" is too long.`);
-    }
-    if (!screenIds.has(tab.target)) {
-      errors.push(`The footer tab "${tab.label}" targets an unknown screen.`);
-    } else if (tabTargets.has(tab.target)) {
-      errors.push(`The footer has more than one tab for "${tab.target}".`);
-    }
-    tabTargets.add(tab.target);
-    if (!/^[a-z][a-z0-9_]*$/.test(tab.icon)) {
-      errors.push(`The footer tab "${tab.label}" needs a valid icon.`);
-    } else if (tab.icon.length > registry.limits.max_chrome_icon) {
-      errors.push(`The footer tab icon "${tab.icon}" is too long.`);
-    }
-  }
   const cardIds = new Set<string>();
   const components = componentMap(registry);
   for (const screen of screens) {
@@ -790,6 +822,41 @@ export function validateDraft(
           );
         }
       }
+    }
+  }
+
+  const maxReturn = maxReturnAfter(registry);
+  for (const [entryId, display] of Object.entries(displays)) {
+    const label = `Display "${entryId}"`;
+    if (display.header.title.length > registry.limits.max_chrome_title) {
+      errors.push(`${label} has a header title that is too long.`);
+    }
+    if (display.order.length === 0) {
+      errors.push(`${label} needs at least one screen.`);
+    }
+    if (display.order.length > maxScreens) {
+      errors.push(`${label} can have at most ${maxScreens} screens.`);
+    }
+    const seen = new Set<string>();
+    for (const id of display.order) {
+      if (!screenIds.has(id)) {
+        errors.push(`${label} includes unknown screen "${id}".`);
+      } else if (seen.has(id)) {
+        errors.push(`${label} includes "${id}" more than once.`);
+      }
+      seen.add(id);
+    }
+    if (!display.order.includes(display.home)) {
+      errors.push(`${label} must use one of its screens as home.`);
+    }
+    if (
+      !Number.isInteger(display.return_after) ||
+      display.return_after < 0 ||
+      display.return_after > maxReturn
+    ) {
+      errors.push(
+        `${label} return timeout must be a whole number from 0 to ${maxReturn} seconds.`,
+      );
     }
   }
   return errors;

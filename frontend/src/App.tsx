@@ -6,11 +6,12 @@ import {
   fetchDeviceRegistry,
   fetchEntityRegistry,
   fetchLayout,
-  fetchPanels,
+  fetchLibrary,
   fetchRegistry,
-  resetLayout,
-  saveLayout,
+  resetLibrary,
+  saveLibrary,
   subscribeLayout,
+  subscribeLibrary,
 } from "./api";
 import { Canvas } from "./components/Canvas";
 import { Inspector, findComponent } from "./components/Inspector";
@@ -18,37 +19,41 @@ import { Palette } from "./components/Palette";
 import {
   blankScreens,
   chromeMetrics,
-  chromeTabLabel,
   chromeVisible,
   clamp,
+  componentSupportsEntity,
   createBlankScreen,
   defaultChrome,
-  defaultTabIcon,
+  defaultDisplay,
   findFreeSpot,
-  fromDocument,
+  fromLibrary,
   instanceRect,
   makeInstance,
+  maxDisplayScreens,
+  newCardId,
   nextScreenId,
   overlaps,
   presetFor,
   sizeOf,
-  toDocument,
+  toLibrary,
   uid,
-  validateDraft,
+  validateLibrary,
 } from "./model";
 import type {
   AreaRegistryEntry,
   ChromeConfig,
   ChromeSlot,
   DeviceRegistryEntry,
+  DisplayConfig,
   DraftInstance,
   DraftScreen,
   EntityInfo,
   EntityRegistryEntry,
   Hass,
-  LayoutDocument,
   LayoutGetResult,
   LayoutState,
+  LibraryDocument,
+  LibraryGetResult,
   PanelInfo,
   Rect,
   Registry,
@@ -72,6 +77,16 @@ function pickState(result: LayoutGetResult): LayoutState {
   };
 }
 
+function pickPanelState(panel: PanelInfo): LayoutState {
+  return {
+    connected: panel.connected,
+    applied_revision: panel.applied_revision,
+    registry_version: panel.registry_version,
+    health: panel.health,
+    last_validation_error: panel.last_validation_error,
+  };
+}
+
 export function App({ hass }: { hass?: Hass }) {
   const connection = hass?.connection;
   const [registry, setRegistry] = useState<Registry | null>(null);
@@ -79,11 +94,11 @@ export function App({ hass }: { hass?: Hass }) {
   const [entryId, setEntryId] = useState<string | null>(null);
   const [status, setStatus] = useState<LayoutState | null>(null);
   const [screens, setScreens] = useState<DraftScreen[]>([]);
-  const [chrome, setChrome] = useState<ChromeConfig>(() => defaultChrome());
+  const [displays, setDisplays] = useState<Record<string, DisplayConfig>>({});
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [selectedChrome, setSelectedChrome] = useState<ChromeSlot | null>(null);
-  const [saved, setSaved] = useState<LayoutDocument | null>(null);
+  const [saved, setSaved] = useState<LibraryDocument | null>(null);
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -100,7 +115,10 @@ export function App({ hass }: { hass?: Hass }) {
 
   const registryRef = useRef<Registry | null>(null);
   const entryRef = useRef<string | null>(null);
+  const activeIdRef = useRef<string | null>(null);
   const dirtyRef = useRef(false);
+  const libraryLoadSeq = useRef(0);
+  const screenIdHistory = useRef<Record<string, string>>({});
   const hassRef = useRef<Hass | undefined>(hass);
 
   useEffect(() => {
@@ -202,6 +220,14 @@ export function App({ hass }: { hass?: Hass }) {
   }, [deviceRegistry, panel?.device_id]);
   const activeScreen =
     screens.find((screen) => screen.key === activeKey) ?? screens[0] ?? null;
+  const selectedDisplay = entryId ? (displays[entryId] ?? null) : null;
+  const chrome = useMemo<ChromeConfig>(
+    () =>
+      selectedDisplay
+        ? { header: selectedDisplay.header }
+        : defaultChrome(),
+    [selectedDisplay],
+  );
   const visibleChrome = useMemo(
     () => chromeVisible(chrome, activeScreen),
     [chrome, activeScreen],
@@ -224,25 +250,62 @@ export function App({ hass }: { hass?: Hass }) {
       status.registry_version !== registry.registry_version,
   );
 
-  const loadPanel = useCallback(async (target: string) => {
+  useEffect(() => {
+    activeIdRef.current = activeScreen?.id ?? null;
+  }, [activeScreen?.id]);
+
+  const applyLibraryDocument = useCallback(
+    (library: LibraryDocument, nextPanels?: PanelInfo[]) => {
+      const parsed = fromLibrary(library, registryRef.current);
+      const nextScreens =
+        parsed.screens.length > 0 ? parsed.screens : blankScreens();
+      screenIdHistory.current = {};
+      setSaved(parsed.screens.length > 0 ? library : null);
+      setScreens(nextScreens);
+      setDisplays(parsed.displays);
+      setActiveKey(
+        nextScreens.find((screen) => screen.id === activeIdRef.current)?.key ??
+          nextScreens[0]?.key ??
+          null,
+      );
+      setSelectedKey(null);
+      setSelectedChrome(null);
+      if (nextPanels) {
+        setPanels(nextPanels);
+      }
+    },
+    [],
+  );
+
+  const applyLibraryResult = useCallback(
+    (data: LibraryGetResult, preferred: string | null) => {
+      applyLibraryDocument(data.library, data.panels);
+      const target =
+        preferred && data.panels.some((item) => item.entry_id === preferred)
+          ? preferred
+          : (data.panels[0]?.entry_id ?? null);
+      entryRef.current = target;
+      setEntryId(target);
+      const targetPanel = data.panels.find((item) => item.entry_id === target);
+      setStatus(targetPanel ? pickPanelState(targetPanel) : null);
+    },
+    [applyLibraryDocument],
+  );
+
+  const loadLibrary = useCallback(async () => {
     const client = hassRef.current;
     if (!client) {
       return;
     }
-    const data = await fetchLayout(client, target);
-    const emptyScreens = blankScreens();
-    const parsed = data.layout
-      ? fromDocument(data.layout)
-      : { screens: emptyScreens, chrome: defaultChrome(emptyScreens) };
-    setSaved(data.layout);
-    setStatus(pickState(data));
-    setScreens(parsed.screens);
-    setChrome(parsed.chrome);
-    setActiveKey(parsed.screens[0]?.key ?? null);
-    setSelectedKey(null);
-    setSelectedChrome(null);
-    setDirty(false);
-  }, []);
+    const sequence = ++libraryLoadSeq.current;
+    const data = await fetchLibrary(client);
+    // An edit may have happened while the request was in flight, or a newer
+    // refresh may have started; do not clobber the draft with a stale copy.
+    if (sequence !== libraryLoadSeq.current || dirtyRef.current) {
+      return;
+    }
+    applyLibraryResult(data, entryRef.current);
+  }, [applyLibraryResult]);
 
   const refreshStatus = useCallback(async (target: string) => {
     const client = hassRef.current;
@@ -250,7 +313,9 @@ export function App({ hass }: { hass?: Hass }) {
       return;
     }
     const data = await fetchLayout(client, target);
-    setStatus(pickState(data));
+    if (entryRef.current === target) {
+      setStatus(pickState(data));
+    }
     setPanels((current) =>
       current.map((item) =>
         item.entry_id === target
@@ -275,13 +340,13 @@ export function App({ hass }: { hass?: Hass }) {
       try {
         const cachedRegistry = registryRef.current;
         const [
-          panelResult,
+          libraryResult,
           registryResult,
           entityRows,
           deviceRows,
           areaRows,
         ] = await Promise.all([
-          fetchPanels(client),
+          fetchLibrary(client),
           cachedRegistry
             ? Promise.resolve(cachedRegistry)
             : fetchRegistry(client),
@@ -294,20 +359,10 @@ export function App({ hass }: { hass?: Hass }) {
         }
         registryRef.current = registryResult;
         setRegistry(registryResult);
-        setPanels(panelResult.entries);
         setEntityRegistry(entityRows);
         setDeviceRegistry(deviceRows);
         setAreaRegistry(areaRows);
-        const target =
-          entryRef.current ?? panelResult.entries[0]?.entry_id ?? null;
-        entryRef.current = target;
-        setEntryId(target);
-        if (target) {
-          await loadPanel(target);
-        } else {
-          setScreens([]);
-          setActiveKey(null);
-        }
+        applyLibraryResult(libraryResult, entryRef.current);
       } catch (error) {
         if (!cancelled) {
           setNotice({ kind: "error", text: errorMessage(error) });
@@ -321,23 +376,16 @@ export function App({ hass }: { hass?: Hass }) {
     return () => {
       cancelled = true;
     };
-  }, [connection, loadPanel]);
+  }, [connection, applyLibraryResult]);
 
   useEffect(() => {
     const client = hassRef.current;
-    if (!connection || !client || !entryId) {
+    if (!connection || !client) {
       return;
     }
     let unsubscribe: (() => void) | undefined;
     void subscribeLayout(client, (changed) => {
-      if (changed !== entryRef.current) {
-        return;
-      }
-      if (dirtyRef.current) {
-        void refreshStatus(changed);
-      } else if (registryRef.current) {
-        void loadPanel(changed);
-      }
+      void refreshStatus(changed);
     })
       .then((cleanup) => {
         unsubscribe = cleanup;
@@ -346,7 +394,30 @@ export function App({ hass }: { hass?: Hass }) {
         setNotice({ kind: "error", text: errorMessage(error) });
       });
     return () => unsubscribe?.();
-  }, [connection, entryId, loadPanel, refreshStatus]);
+  }, [connection, refreshStatus]);
+
+  useEffect(() => {
+    const client = hassRef.current;
+    if (!connection || !client) {
+      return;
+    }
+    let unsubscribe: (() => void) | undefined;
+    void subscribeLibrary(client, () => {
+      if (dirtyRef.current) {
+        return;
+      }
+      void loadLibrary().catch((error: unknown) => {
+        setNotice({ kind: "error", text: errorMessage(error) });
+      });
+    })
+      .then((cleanup) => {
+        unsubscribe = cleanup;
+      })
+      .catch((error: unknown) => {
+        setNotice({ kind: "error", text: errorMessage(error) });
+      });
+    return () => unsubscribe?.();
+  }, [connection, loadLibrary]);
 
   useEffect(() => {
     if (!dirty) {
@@ -377,15 +448,125 @@ export function App({ hass }: { hass?: Hass }) {
     setSelectedChrome(null);
   }, []);
 
-  const selectChrome = useCallback((slot: ChromeSlot | null) => {
-    setSelectedChrome(slot);
-    setSelectedKey(null);
-  }, []);
+  const selectChrome = useCallback(
+    (slot: ChromeSlot | null) => {
+      // The header is per-display; without a display there is nothing to
+      // persist yet. The Palette offers "Create display" instead.
+      if (slot === "header" && entryId && !displays[entryId]) {
+        return;
+      }
+      setSelectedChrome(slot);
+      setSelectedKey(null);
+    },
+    [displays, entryId],
+  );
 
-  const updateChrome = useCallback((next: ChromeConfig) => {
-    setChrome(next);
+  const updateChrome = useCallback(
+    (next: ChromeConfig) => {
+      if (!entryId) {
+        return;
+      }
+      setDisplays((current) => {
+        const display = current[entryId];
+        if (!display) {
+          return current;
+        }
+        return {
+          ...current,
+          [entryId]: { ...display, header: next.header },
+        };
+      });
+      setPanels((current) =>
+        current.map((item) =>
+          item.entry_id === entryId && item.display
+            ? { ...item, display: { ...item.display, header: next.header } }
+            : item,
+        ),
+      );
+      setDirty(true);
+    },
+    [entryId],
+  );
+
+  const updateDisplay = useCallback(
+    (next: DisplayConfig) => {
+      if (!entryId) {
+        return;
+      }
+      setDisplays((current) => ({ ...current, [entryId]: next }));
+      setPanels((current) =>
+        current.map((item) =>
+          item.entry_id === entryId ? { ...item, display: next } : item,
+        ),
+      );
+      setDirty(true);
+    },
+    [entryId],
+  );
+
+  const createDisplay = useCallback(() => {
+    if (!entryId || !registry) {
+      return;
+    }
+    const display = defaultDisplay(screens, registry);
+    setDisplays((current) => ({ ...current, [entryId]: display }));
+    setPanels((current) =>
+      current.map((item) =>
+        item.entry_id === entryId ? { ...item, display } : item,
+      ),
+    );
+    setSelectedChrome("display");
     setDirty(true);
-  }, []);
+    setNotice({
+      kind: "ok",
+      text: "Created a display for this panel. Publish to send it.",
+    });
+  }, [entryId, registry, screens]);
+
+  const removeDisplay = useCallback(async () => {
+    const client = hassRef.current;
+    if (!client || !entryId || saving) {
+      return;
+    }
+    const target = entryId;
+    const wasDirty = dirty;
+    setSaving(true);
+    setNotice(null);
+    try {
+      const result = await resetLibrary(client, target);
+      setDisplays((current) => {
+        const next = { ...current };
+        delete next[target];
+        return next;
+      });
+      if (result.panels) {
+        setPanels(result.panels);
+      } else {
+        setPanels((current) =>
+          current.map((item) =>
+            item.entry_id === target
+              ? { ...item, display: null, has_layout: false, is_reset: true }
+              : item,
+          ),
+        );
+      }
+      if (result.library) {
+        setSaved(result.library);
+      }
+      setDirty(wasDirty);
+      setSelectedChrome(null);
+      setSelectedKey(null);
+      await refreshStatus(target);
+      setNotice({
+        kind: "ok",
+        text: "Removed the display. The panel is back on its compiled-in layout until the next publish.",
+      });
+    } catch (error) {
+      setNotice({ kind: "error", text: errorMessage(error) });
+    } finally {
+      setSaving(false);
+    }
+  }, [dirty, entryId, refreshStatus, saving]);
 
   const updateScreenChrome = useCallback((key: string, patch: ScreenChrome) => {
     setScreens((current) =>
@@ -397,11 +578,8 @@ export function App({ hass }: { hass?: Hass }) {
         if (next.header === undefined) {
           delete next.header;
         }
-        if (next.footer === undefined) {
-          delete next.footer;
-        }
         const clean: DraftScreen = { ...screen };
-        if (next.header === undefined && next.footer === undefined) {
+        if (next.header === undefined) {
           delete clean.chrome;
         } else {
           clean.chrome = next;
@@ -535,6 +713,9 @@ export function App({ hass }: { hass?: Hass }) {
       const copy: DraftInstance = {
         ...original,
         key: uid("instance"),
+        ...(componentSupportsEntity(original.component)
+          ? { id: newCardId() }
+          : {}),
         x: clamp(rect.x + 16, 0, registry.limits.panel_width - rect.w),
         y: clamp(rect.y + 16, metrics.top, bottom - rect.h),
         bindings: { ...(original.bindings ?? {}) },
@@ -573,56 +754,80 @@ export function App({ hass }: { hass?: Hass }) {
   );
 
   const addScreen = useCallback(() => {
-    if (!registry || screens.length >= registry.limits.max_screens) {
+    if (!registry || screens.length >= maxDisplayScreens(registry)) {
       return;
     }
     const screen = createBlankScreen(nextScreenId(screens));
     setScreens((current) => [...current, screen]);
-    if (
-      chrome.footer.enabled &&
-      chrome.footer.tabs.length < registry.limits.max_chrome_tabs
-    ) {
-      updateChrome({
-        ...chrome,
-        footer: {
-          ...chrome.footer,
-          tabs: [
-            ...chrome.footer.tabs,
-            {
-              label: chromeTabLabel(screen.id),
-              target: screen.id,
-              icon: defaultTabIcon(screen.id),
-            },
-          ],
-        },
+    if (entryId) {
+      setDisplays((current) => {
+        const display = current[entryId];
+        if (!display || display.order.length >= maxDisplayScreens(registry)) {
+          return current;
+        }
+        return {
+          ...current,
+          [entryId]: { ...display, order: [...display.order, screen.id] },
+        };
       });
     }
     setActiveKey(screen.key);
     setSelectedKey(null);
     setSelectedChrome(null);
     setDirty(true);
-  }, [registry, screens, chrome, updateChrome]);
+  }, [registry, screens, entryId]);
 
   const renameScreen = useCallback(
     (key: string, id: string) => {
-      const previous = screens.find((screen) => screen.key === key)?.id;
+      const currentId = screens.find((screen) => screen.key === key)?.id;
+      // Keep the last non-empty id so clearing the field while typing does
+      // not lose the remap source for the eventual new id.
+      const previous = screenIdHistory.current[key] ?? currentId;
+      if (id) {
+        screenIdHistory.current[key] = id;
+      }
       setScreens((current) =>
-        current.map((screen) => (screen.key === key ? { ...screen, id } : screen)),
+        current.map((screen) => {
+          const renamed =
+            screen.key === key ? { ...screen, id } : screen;
+          if (!previous || !id || previous === id) {
+            return renamed;
+          }
+          return {
+            ...renamed,
+            instances: renamed.instances.map((instance) =>
+              instance.action_target === previous
+                ? { ...instance, action_target: id }
+                : instance,
+            ),
+          };
+        }),
       );
       if (previous && id && previous !== id) {
-        updateChrome({
-          ...chrome,
-          footer: {
-            ...chrome.footer,
-            tabs: chrome.footer.tabs.map((tab) =>
-              tab.target === previous ? { ...tab, target: id } : tab,
-            ),
-          },
+        setDisplays((current) => {
+          let changed = false;
+          const next: Record<string, DisplayConfig> = {};
+          for (const [panelId, display] of Object.entries(current)) {
+            const order = display.order.map((item) =>
+              item === previous ? id : item,
+            );
+            const home = display.home === previous ? id : display.home;
+            if (
+              home !== display.home ||
+              order.some((item, index) => item !== display.order[index])
+            ) {
+              next[panelId] = { ...display, order, home };
+              changed = true;
+            } else {
+              next[panelId] = display;
+            }
+          }
+          return changed ? next : current;
         });
       }
       setDirty(true);
     },
-    [screens, chrome, updateChrome],
+    [screens],
   );
 
   const deleteScreen = useCallback(
@@ -635,17 +840,44 @@ export function App({ hass }: { hass?: Hass }) {
       }
       const index = screens.findIndex((screen) => screen.key === key);
       const removed = screens[index];
+      delete screenIdHistory.current[key];
       const remaining = screens.filter((screen) => screen.key !== key);
-      setScreens(remaining);
+      setScreens(
+        remaining.map((screen) => ({
+          ...screen,
+          instances: screen.instances.map((instance) =>
+            removed && instance.action_target === removed.id
+              ? {
+                  ...instance,
+                  action:
+                    instance.action === "navigate"
+                      ? undefined
+                      : instance.action,
+                  action_target: undefined,
+                }
+              : instance,
+          ),
+        })),
+      );
       if (removed) {
-        updateChrome({
-          ...chrome,
-          footer: {
-            ...chrome.footer,
-            tabs: chrome.footer.tabs.filter(
-              (tab) => tab.target !== removed.id,
-            ),
-          },
+        setDisplays((current) => {
+          const next: Record<string, DisplayConfig> = {};
+          for (const [panelId, display] of Object.entries(current)) {
+            const order = display.order.filter((id) => id !== removed.id);
+            if (order.length === 0) {
+              const fallback = remaining[0]?.id;
+              if (fallback) {
+                order.push(fallback);
+              }
+            }
+            const home = order.includes(display.home)
+              ? display.home
+              : order.includes("home")
+                ? "home"
+                : (order[0] ?? "");
+            next[panelId] = { ...display, order, home };
+          }
+          return next;
         });
       }
       if (activeKey === key) {
@@ -656,12 +888,12 @@ export function App({ hass }: { hass?: Hass }) {
       }
       setDirty(true);
     },
-    [screens, activeKey, chrome, updateChrome],
+    [screens, activeKey],
   );
 
   const duplicateScreen = useCallback(
     (key: string) => {
-      if (!registry || screens.length >= registry.limits.max_screens) {
+      if (!registry || screens.length >= maxDisplayScreens(registry)) {
         return;
       }
       const source = screens.find((screen) => screen.key === key);
@@ -674,22 +906,38 @@ export function App({ hass }: { hass?: Hass }) {
         instances: source.instances.map((instance) => ({
           ...instance,
           key: uid("instance"),
+          ...(componentSupportsEntity(instance.component)
+            ? { id: newCardId() }
+            : {}),
           bindings: { ...(instance.bindings ?? {}) },
         })),
         ...(source.chrome ? { chrome: { ...source.chrome } } : {}),
       };
+      screenIdHistory.current[copy.key] = copy.id;
       const index = screens.findIndex((screen) => screen.key === key);
       setScreens((current) => [
         ...current.slice(0, index + 1),
         copy,
         ...current.slice(index + 1),
       ]);
+      if (entryId) {
+        setDisplays((current) => {
+          const display = current[entryId];
+          if (!display || display.order.length >= maxDisplayScreens(registry)) {
+            return current;
+          }
+          return {
+            ...current,
+            [entryId]: { ...display, order: [...display.order, copy.id] },
+          };
+        });
+      }
       setActiveKey(copy.key);
       setSelectedKey(null);
       setSelectedChrome(null);
       setDirty(true);
     },
-    [registry, screens],
+    [registry, screens, entryId],
   );
 
   const publish = useCallback(async () => {
@@ -706,7 +954,7 @@ export function App({ hass }: { hass?: Hass }) {
       });
       return;
     }
-    const errors = validateDraft(screens, registry, chrome);
+    const errors = validateLibrary(screens, displays, registry);
     if (errors.length > 0) {
       setNotice({ kind: "error", text: errors[0] });
       return;
@@ -714,25 +962,44 @@ export function App({ hass }: { hass?: Hass }) {
     setSaving(true);
     setNotice(null);
     try {
-      const document = toDocument(screens, saved, panel.device_id, chrome);
-      const result = await saveLayout(client, entryId, document);
-      setSaved(result.layout);
-      setDirty(false);
-      const data = await fetchLayout(client, entryId);
-      setStatus(pickState(data));
-      setPanels((current) =>
-        current.map((item) =>
-          item.entry_id === entryId
-            ? { ...item, ...pickState(data), has_layout: true, is_reset: false }
-            : item,
-        ),
+      const library = toLibrary(
+        screens,
+        displays,
+        saved?.revision ?? 0,
+        registry,
       );
-      setNotice({
-        kind: "ok",
-        text: result.pushed
-          ? `Published revision ${result.layout.revision} to the panel.`
-          : `Stored revision ${result.layout.revision}. The panel is offline (or on another registry) and will receive it when it connects.`,
-      });
+      const result = await saveLibrary(client, library);
+      applyLibraryDocument(result.library, result.panels);
+      setDirty(false);
+      await refreshStatus(entryId);
+      const assigned = result.panels.filter((item) =>
+        Boolean(result.library.displays[item.entry_id]),
+      );
+      const pushed = assigned
+        .filter((item) => result.results[item.entry_id]?.pushed)
+        .map((item) => item.name);
+      const stored = assigned
+        .filter((item) => !result.results[item.entry_id]?.pushed)
+        .map((item) => item.name);
+      const unassigned = result.panels
+        .filter((item) => !result.library.displays[item.entry_id])
+        .map((item) => item.name);
+      const parts = [`Published library revision ${result.library.revision}.`];
+      if (pushed.length > 0) {
+        parts.push(`Pushed to ${pushed.join(", ")}.`);
+      }
+      if (stored.length > 0) {
+        parts.push(`Stored for ${stored.join(", ")} (offline).`);
+      }
+      if (unassigned.length > 0) {
+        parts.push(
+          `${unassigned.join(", ")} reset to the compiled-in layout (no display).`,
+        );
+      }
+      if (pushed.length + stored.length + unassigned.length === 0) {
+        parts.push("No paired panels to update.");
+      }
+      setNotice({ kind: "ok", text: parts.join(" ") });
     } catch (error) {
       setNotice({ kind: "error", text: errorMessage(error) });
     } finally {
@@ -745,18 +1012,20 @@ export function App({ hass }: { hass?: Hass }) {
     saving,
     registryMismatch,
     screens,
-    saved,
-    chrome,
+    displays,
+    saved?.revision,
+    applyLibraryDocument,
+    refreshStatus,
   ]);
 
-  const reset = useCallback(async () => {
+  const resetAll = useCallback(async () => {
     const client = hassRef.current;
-    if (!client || !registry || !entryId || saving) {
+    if (!client || saving) {
       return;
     }
     if (
       !window.confirm(
-        "Reset this panel to its compiled-in default layout? The stored document will be discarded.",
+        "Reset the shared library? Every panel returns to its compiled-in layout and all screens and display assignments are discarded.",
       )
     ) {
       return;
@@ -764,58 +1033,60 @@ export function App({ hass }: { hass?: Hass }) {
     setSaving(true);
     setNotice(null);
     try {
-      const result = await resetLayout(client, entryId);
+      const result = await resetLibrary(client);
       const fresh = blankScreens();
       setScreens(fresh);
-      setChrome(defaultChrome(fresh));
+      setDisplays({});
       setActiveKey(fresh[0]?.key ?? null);
       setSelectedKey(null);
       setSelectedChrome(null);
-      setSaved(null);
-      setDirty(false);
-      const data = await fetchLayout(client, entryId);
-      setStatus(pickState(data));
-      setPanels((current) =>
-        current.map((item) =>
-          item.entry_id === entryId
-            ? { ...item, ...pickState(data), has_layout: false, is_reset: true }
-            : item,
-        ),
+      setSaved(
+        result.library && (result.library.screens?.length ?? 0) > 0
+          ? result.library
+          : null,
       );
+      if (result.panels) {
+        setPanels(result.panels);
+      } else {
+        setPanels((current) =>
+          current.map((item) => ({
+            ...item,
+            display: null,
+            has_layout: false,
+            is_reset: true,
+          })),
+        );
+      }
+      setDirty(false);
+      const target = entryRef.current;
+      if (target) {
+        await refreshStatus(target);
+      }
       setNotice({
         kind: "ok",
-        text: result.pushed
-          ? "Reset sent. The panel is back on its compiled-in layout."
-          : "Reset stored. The panel will return to its compiled-in layout when it connects.",
+        text: "Library cleared. Every panel is back on its compiled-in layout.",
       });
     } catch (error) {
       setNotice({ kind: "error", text: errorMessage(error) });
     } finally {
       setSaving(false);
     }
-  }, [registry, entryId, saving]);
+  }, [refreshStatus, saving]);
 
   const choosePanel = useCallback(
-    async (next: string) => {
+    (next: string) => {
       if (next === entryId || !registry) {
-        return;
-      }
-      if (dirty && !window.confirm("Discard unsaved changes?")) {
         return;
       }
       setEntryId(next);
       entryRef.current = next;
-      setLoading(true);
+      setSelectedKey(null);
+      setSelectedChrome(null);
       setNotice(null);
-      try {
-        await loadPanel(next);
-      } catch (error) {
-        setNotice({ kind: "error", text: errorMessage(error) });
-      } finally {
-        setLoading(false);
-      }
+      const target = panels.find((item) => item.entry_id === next);
+      setStatus(target ? pickPanelState(target) : null);
     },
-    [entryId, registry, dirty, loadPanel],
+    [entryId, registry, panels],
   );
 
   useEffect(() => {
@@ -838,7 +1109,7 @@ export function App({ hass }: { hass?: Hass }) {
           target &&
             ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName),
         );
-      if (editing) {
+      if (editing || saving) {
         return;
       }
       if (event.key === "Escape") {
@@ -869,7 +1140,7 @@ export function App({ hass }: { hass?: Hass }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [publish, selectedKey, deleteInstance, nudge]);
+  }, [publish, selectedKey, deleteInstance, nudge, saving]);
 
   if (!hass) {
     return (
@@ -910,6 +1181,7 @@ export function App({ hass }: { hass?: Hass }) {
   const instances = activeScreen?.instances.filter((item) => !item.pinned) ?? [];
   const overlapCount = overlapKeys.size;
   const registryLabel = registry?.registry_version ?? "…";
+  const maxScreens = registry ? maxDisplayScreens(registry) : 8;
   const mismatchText =
     "This panel reports registry " +
     `${status?.registry_version ?? "unknown"} but the editor uses ${registryLabel}. ` +
@@ -933,8 +1205,9 @@ export function App({ hass }: { hass?: Hass }) {
           <select
             className="hp-select"
             value={entryId ?? ""}
-            onChange={(event) => void choosePanel(event.target.value)}
+            onChange={(event) => choosePanel(event.target.value)}
             aria-label="Panel"
+            disabled={saving}
           >
             {panels.map((item) => (
               <option value={item.entry_id} key={item.entry_id}>
@@ -983,10 +1256,10 @@ export function App({ hass }: { hass?: Hass }) {
         </button>
         <button
           className="hp-button small danger"
-          onClick={() => void reset()}
+          onClick={() => void resetAll()}
           disabled={saving || !registry}
         >
-          Reset to default
+          Reset library
         </button>
         <button
           className="hp-button primary"
@@ -1026,13 +1299,15 @@ export function App({ hass }: { hass?: Hass }) {
       ) : null}
 
       {registry && activeScreen ? (
-        <div className="hp-workspace">
+        <div className={`hp-workspace${saving ? " saving" : ""}`} inert={saving}>
           <Palette
             registry={registry}
             chrome={chrome}
+            display={selectedDisplay}
             selectedChrome={selectedChrome}
             onChromeChange={updateChrome}
             onSelectChrome={selectChrome}
+            onCreateDisplay={createDisplay}
             onAdd={(name) => addComponent(name)}
             onPreset={addPreset}
             disabled={saving}
@@ -1040,27 +1315,38 @@ export function App({ hass }: { hass?: Hass }) {
 
           <section className="hp-center">
             <div className="hp-screenbar">
-              {screens.map((screen) => (
-                <button
-                  key={screen.key}
-                  className={`hp-tab ${
-                    screen.key === activeScreen.key ? "active" : ""
-                  }`}
-                  onClick={() => {
-                    setActiveKey(screen.key);
-                    setSelectedKey(null);
-                    setSelectedChrome(null);
-                  }}
-                >
-                  {screen.id}
-                </button>
-              ))}
+              {screens.map((screen) => {
+                const inDisplay =
+                  !selectedDisplay || selectedDisplay.order.includes(screen.id);
+                const isHome = selectedDisplay?.home === screen.id;
+                return (
+                  <button
+                    key={screen.key}
+                    className={`hp-tab ${
+                      screen.key === activeScreen.key ? "active" : ""
+                    } ${inDisplay ? "" : "off-display"}`}
+                    title={
+                      inDisplay
+                        ? isHome
+                          ? "Home screen in this display"
+                          : "In this panel's display"
+                        : "Not in this panel's display; reachable through card actions"
+                    }
+                    onClick={() => {
+                      setActiveKey(screen.key);
+                      setSelectedKey(null);
+                      setSelectedChrome(null);
+                    }}
+                  >
+                    {screen.id}
+                    {isHome ? " ★" : ""}
+                  </button>
+                );
+              })}
               <button
                 className="hp-button small ghost"
                 onClick={addScreen}
-                disabled={
-                  saving || screens.length >= registry.limits.max_screens
-                }
+                disabled={saving || screens.length >= maxScreens}
               >
                 + Screen
               </button>
@@ -1092,6 +1378,7 @@ export function App({ hass }: { hass?: Hass }) {
             instance={selectedInstance}
             component={selectedComponent}
             chrome={chrome}
+            display={selectedDisplay}
             selectedChrome={selectedChrome}
             screens={screens}
             entities={entities}
@@ -1101,6 +1388,9 @@ export function App({ hass }: { hass?: Hass }) {
             onCardChange={updateCard}
             onBinding={updateBinding}
             onChromeChange={updateChrome}
+            onDisplayChange={updateDisplay}
+            onCreateDisplay={createDisplay}
+            onRemoveDisplay={() => void removeDisplay()}
             onScreenChromeChange={updateScreenChrome}
             onSelectChrome={selectChrome}
             onDelete={deleteInstance}
@@ -1114,7 +1404,7 @@ export function App({ hass }: { hass?: Hass }) {
       ) : (
         <div className="hp-empty">
           <ha-icon icon="mdi:view-dashboard-edit" />
-          <h2>{loading ? "Loading layout…" : "No screen selected"}</h2>
+          <h2>{loading ? "Loading library…" : "No screen selected"}</h2>
         </div>
       )}
 
@@ -1127,7 +1417,21 @@ export function App({ hass }: { hass?: Hass }) {
           <strong>{status?.registry_version ?? "not reported"}</strong>
         </span>
         <span>
-          Saved <strong>{saved ? `r${saved.revision}` : "none"}</strong>
+          Library <strong>{saved ? `r${saved.revision}` : "none"}</strong>
+        </span>
+        <span>
+          Screens <strong>{screens.length}</strong>
+        </span>
+        <span>
+          Displays <strong>{Object.keys(displays).length}</strong>
+        </span>
+        <span>
+          Display{" "}
+          <strong>
+            {selectedDisplay
+              ? `${selectedDisplay.order.length} screens · home ${selectedDisplay.home}`
+              : "none"}
+          </strong>
         </span>
         <span>
           Applied{" "}
@@ -1150,7 +1454,7 @@ export function App({ hass }: { hass?: Hass }) {
         ) : null}
         {!saved && !dirty ? (
           <span>
-            No document stored — publish to replace the panel's compiled-in
+            No library stored — publish to replace the panel's compiled-in
             layout.
           </span>
         ) : null}

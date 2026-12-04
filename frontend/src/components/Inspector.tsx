@@ -5,12 +5,13 @@ import {
   CARD_ENTITY_DOMAINS,
   CARD_TITLES,
   CHROME_HEADER_WIDGETS,
-  CHROME_ICONS,
-  chromeTabLabel,
+  clamp,
   componentMap,
   componentSupportsEntity,
-  defaultTabIcon,
+  defaultReturnAfter,
   entityDomain,
+  maxDisplayScreens,
+  maxReturnAfter,
   sanitizeScreenId,
 } from "../model";
 import type {
@@ -19,6 +20,7 @@ import type {
   ChromeConfig,
   ChromeSlot,
   ComponentInfo,
+  DisplayConfig,
   DraftInstance,
   DraftScreen,
   EntityInfo,
@@ -33,6 +35,7 @@ interface InspectorProps {
   instance: DraftInstance | null;
   component: ComponentInfo | null;
   chrome: ChromeConfig;
+  display: DisplayConfig | null;
   selectedChrome: ChromeSlot | null;
   screens: DraftScreen[];
   entities: EntityInfo[];
@@ -42,6 +45,9 @@ interface InspectorProps {
   onCardChange: (key: string, patch: Partial<DraftInstance>) => void;
   onBinding: (key: string, slot: string, subject: string | null) => void;
   onChromeChange: (chrome: ChromeConfig) => void;
+  onDisplayChange: (display: DisplayConfig) => void;
+  onCreateDisplay: () => void;
+  onRemoveDisplay: () => void;
   onScreenChromeChange: (key: string, patch: ScreenChrome) => void;
   onSelectChrome: (slot: ChromeSlot | null) => void;
   onDelete: (key: string) => void;
@@ -67,6 +73,7 @@ export function Inspector({
   instance,
   component,
   chrome,
+  display,
   selectedChrome,
   screens,
   entities,
@@ -76,6 +83,9 @@ export function Inspector({
   onCardChange,
   onBinding,
   onChromeChange,
+  onDisplayChange,
+  onCreateDisplay,
+  onRemoveDisplay,
   onScreenChromeChange,
   onSelectChrome,
   onDelete,
@@ -89,13 +99,32 @@ export function Inspector({
     return null;
   }
 
-  if (selectedChrome) {
+  if (selectedChrome === "display") {
+    return (
+      <aside className="hp-inspector">
+        <DisplaySettings
+          registry={registry}
+          screens={screens}
+          display={display}
+          onChange={onDisplayChange}
+          onCreate={onCreateDisplay}
+          onRemove={onRemoveDisplay}
+        />
+        <button
+          className="hp-button small ghost"
+          onClick={() => onSelectChrome(null)}
+        >
+          Done editing display
+        </button>
+      </aside>
+    );
+  }
+
+  if (selectedChrome === "header") {
     return (
       <aside className="hp-inspector">
         <ChromeSettings
           chrome={chrome}
-          slot={selectedChrome}
-          screens={screens}
           registry={registry}
           entities={entities}
           onChromeChange={onChromeChange}
@@ -109,7 +138,7 @@ export function Inspector({
           className="hp-button small ghost"
           onClick={() => onSelectChrome(null)}
         >
-          Done editing {selectedChrome}
+          Done editing header
         </button>
       </aside>
     );
@@ -161,11 +190,22 @@ export function Inspector({
           screen={screen}
           onScreenChromeChange={onScreenChromeChange}
         />
+        {display ? null : (
+          <DisplaySettings
+            registry={registry}
+            screens={screens}
+            display={display}
+            onChange={onDisplayChange}
+            onCreate={onCreateDisplay}
+            onRemove={onRemoveDisplay}
+          />
+        )}
         <div className="hp-card">
           <h3>Getting started</h3>
           <p className="hp-hint" style={{ marginTop: 0 }}>
             Select a card on the canvas to edit its position, size, and
-            bindings. Select the header or footer to edit the shared chrome.
+            bindings. Select the header to edit shared chrome, or open the
+            display to order this panel's carousel.
           </p>
           <button className="hp-button small" onClick={onPreset}>
             Add home preset
@@ -721,48 +761,43 @@ function EntityPicker({
 
 function ChromeSettings({
   chrome,
-  slot,
-  screens,
   registry,
   entities,
   onChromeChange,
 }: {
   chrome: ChromeConfig;
-  slot: ChromeSlot;
-  screens: DraftScreen[];
   registry: Registry;
   entities: EntityInfo[];
   onChromeChange: (chrome: ChromeConfig) => void;
 }) {
-  if (slot === "header") {
-    const weatherOptions = entities.filter(
-      (entity) => entity.domain === "weather",
-    );
-    const temperatureOptions = entities.filter(
-      (entity) =>
-        entity.domain === "sensor" &&
-        (entity.device_class === "temperature" ||
-          Boolean(entity.unit?.includes("°")) ||
-          /^[CF]$/.test(entity.unit ?? "")),
-    );
-    const setHeader = (
-      key: "weather_entity" | "indoor_entity" | "outdoor_entity",
-      value: string,
-    ) =>
-      onChromeChange({
-        ...chrome,
-        header: {
-          ...chrome.header,
-          [key]: value || undefined,
-        },
-      });
-    return (
+  const weatherOptions = entities.filter(
+    (entity) => entity.domain === "weather",
+  );
+  const temperatureOptions = entities.filter(
+    (entity) =>
+      entity.domain === "sensor" &&
+      (entity.device_class === "temperature" ||
+        Boolean(entity.unit?.includes("°")) ||
+        /^[CF]$/.test(entity.unit ?? "")),
+  );
+  const setHeader = (
+    key: "weather_entity" | "indoor_entity" | "outdoor_entity",
+    value: string,
+  ) =>
+    onChromeChange({
+      ...chrome,
+      header: {
+        ...chrome.header,
+        [key]: value || undefined,
+      },
+    });
+  return (
       <div className="hp-card">
         <div className="hp-instance-title">
           <ha-icon icon="mdi:page-layout-header" />
           <div>
             <strong>Header</strong>
-            <div className="hp-hint">Shared by every screen</div>
+            <div className="hp-hint">Shared by this display's screens</div>
           </div>
         </div>
         <label className="hp-check">
@@ -865,188 +900,256 @@ function ChromeSettings({
           detect the entity.
         </div>
       </div>
+  );
+}
+
+function DisplaySettings({
+  registry,
+  screens,
+  display,
+  onChange,
+  onCreate,
+  onRemove,
+}: {
+  registry: Registry;
+  screens: DraftScreen[];
+  display: DisplayConfig | null;
+  onChange: (display: DisplayConfig) => void;
+  onCreate: () => void;
+  onRemove: () => void;
+}) {
+  const [addId, setAddId] = useState("");
+  const maxScreens = maxDisplayScreens(registry);
+  const maxReturn = maxReturnAfter(registry);
+  const defaultReturn = defaultReturnAfter(registry);
+
+  if (!display) {
+    return (
+      <div className="hp-card">
+        <div className="hp-instance-title">
+          <ha-icon icon="mdi:view-carousel" />
+          <div>
+            <strong>Display</strong>
+            <div className="hp-hint">No display for this panel</div>
+          </div>
+        </div>
+        <p className="hp-hint" style={{ marginTop: 0 }}>
+          Create a display to choose which library screens this panel swipes
+          through, and which one is home.
+        </p>
+        <button className="hp-button small" onClick={onCreate}>
+          Create display for this panel
+        </button>
+      </div>
     );
   }
 
-  const tabs = chrome.footer.tabs;
-  const usedTargets = new Set(tabs.map((tab) => tab.target));
-  const addTab = () => {
-    if (tabs.length >= registry.limits.max_chrome_tabs) {
-      return;
-    }
-    const target = screens.find((screen) => !usedTargets.has(screen.id));
-    if (!target) {
-      return;
-    }
-    onChromeChange({
-      ...chrome,
-      footer: {
-        ...chrome.footer,
-        tabs: [
-          ...tabs,
-          {
-            label: chromeTabLabel(target.id),
-            target: target.id,
-            icon: defaultTabIcon(target.id),
-          },
-        ],
-      },
-    });
+  const available = screens.filter(
+    (screen) => !display.order.includes(screen.id),
+  );
+  const chosenAdd =
+    addId && available.some((screen) => screen.id === addId)
+      ? addId
+      : (available[0]?.id ?? "");
+
+  const commit = (patch: Partial<DisplayConfig>) => {
+    onChange({ ...display, ...patch });
   };
-  const updateTab = (
-    index: number,
-    patch: { label?: string; target?: string; icon?: string },
-  ) => {
-    onChromeChange({
-      ...chrome,
-      footer: {
-        ...chrome.footer,
-        tabs: tabs.map((tab, position) =>
-          position === index ? { ...tab, ...patch } : tab,
-        ),
-      },
-    });
-  };
-  const moveTab = (index: number, offset: number) => {
+
+  const move = (index: number, offset: number) => {
     const next = index + offset;
-    if (next < 0 || next >= tabs.length) {
+    if (next < 0 || next >= display.order.length) {
       return;
     }
-    const reordered = [...tabs];
-    [reordered[index], reordered[next]] = [reordered[next], reordered[index]];
-    onChromeChange({
-      ...chrome,
-      footer: { ...chrome.footer, tabs: reordered },
-    });
+    const order = [...display.order];
+    [order[index], order[next]] = [order[next], order[index]];
+    commit({ order });
+  };
+
+  const removeAt = (index: number) => {
+    if (display.order.length <= 1) {
+      return;
+    }
+    const removed = display.order[index];
+    const order = display.order.filter((_, position) => position !== index);
+    const home =
+      removed === display.home
+        ? order.includes("home")
+          ? "home"
+          : order[0]
+        : display.home;
+    commit({ order, home });
+  };
+
+  const addScreen = () => {
+    if (!chosenAdd || display.order.length >= maxScreens) {
+      return;
+    }
+    commit({ order: [...display.order, chosenAdd] });
+    setAddId("");
   };
 
   return (
     <div className="hp-card">
       <div className="hp-instance-title">
-        <ha-icon icon="mdi:dock-bottom" />
+        <ha-icon icon="mdi:view-carousel" />
         <div>
-          <strong>Footer</strong>
-          <div className="hp-hint">Shared by every screen</div>
+          <strong>Display</strong>
+          <div className="hp-hint">
+            {display.order.length} of {maxScreens} screens · home{" "}
+            {display.home || "unset"}
+          </div>
         </div>
       </div>
-      <label className="hp-check">
-        <input
-          type="checkbox"
-          checked={chrome.footer.enabled}
-          onChange={(event) =>
-            onChromeChange({
-              ...chrome,
-              footer: { ...chrome.footer, enabled: event.target.checked },
-            })
-          }
-        />
-        Show the footer
-      </label>
-      <div className="hp-divider" />
-      <h3 style={{ marginTop: 0 }}>Tabs</h3>
-      {tabs.length === 0 ? (
-        <p className="hp-hint" style={{ marginTop: 0 }}>
-          No footer tabs. Add one to navigate between screens.
-        </p>
-      ) : (
-        tabs.map((tab, index) => (
-          <div className="hp-tab-card" key={`${tab.target}-${index}`}>
-            <div className="hp-tab-row">
+
+      <h3 style={{ marginTop: 4 }}>Carousel order</h3>
+      <div className="hp-display-list">
+        {display.order.map((id, index) => (
+          <div className="hp-display-item" key={`${id}-${index}`}>
+            <label className="hp-home-pick" title="Use as home screen">
               <input
-                className="hp-input"
-                maxLength={registry.limits.max_chrome_tab_label}
-                aria-label="Tab label"
-                value={tab.label}
-                onChange={(event) =>
-                  updateTab(index, { label: event.target.value })
-                }
+                type="radio"
+                name="hp-display-home"
+                checked={display.home === id}
+                onChange={() => commit({ home: id })}
+                aria-label={`Use ${id} as the home screen`}
               />
-              <select
-                className="hp-select"
-                aria-label="Tab target screen"
-                value={tab.target}
-                onChange={(event) => {
-                  const target = event.target.value;
-                  const icon =
-                    tab.icon === defaultTabIcon(tab.target)
-                      ? defaultTabIcon(target)
-                      : tab.icon;
-                  updateTab(index, { target, icon });
-                }}
+              <span className="hp-display-index">{index + 1}</span>
+            </label>
+            <span className="hp-display-name">
+              {id}
+              {display.home === id ? (
+                <span className="hp-home-badge">Home</span>
+              ) : null}
+            </span>
+            <span className="hp-display-actions">
+              <button
+                className="hp-button small ghost"
+                aria-label={`Move ${id} up`}
+                onClick={() => move(index, -1)}
+                disabled={index === 0}
               >
-                {screens.map((screen) => (
-                  <option
-                    value={screen.id}
-                    key={screen.key}
-                    disabled={
-                      screen.id !== tab.target && usedTargets.has(screen.id)
-                    }
-                  >
-                    {screen.id}
-                  </option>
-                ))}
-              </select>
+                ↑
+              </button>
+              <button
+                className="hp-button small ghost"
+                aria-label={`Move ${id} down`}
+                onClick={() => move(index, 1)}
+                disabled={index === display.order.length - 1}
+              >
+                ↓
+              </button>
               <button
                 className="hp-button small danger"
-                onClick={() =>
-                  onChromeChange({
-                    ...chrome,
-                    footer: {
-                      ...chrome.footer,
-                      tabs: tabs.filter((_, position) => position !== index),
-                    },
-                  })
-                }
+                aria-label={`Remove ${id} from the display`}
+                onClick={() => removeAt(index)}
+                disabled={display.order.length <= 1}
               >
                 Remove
               </button>
-            </div>
-            <div className="hp-tab-actions">
-              <select
-                className="hp-select"
-                aria-label="Tab icon"
-                value={tab.icon}
-                onChange={(event) =>
-                  updateTab(index, { icon: event.target.value })
-                }
-              >
-                {CHROME_ICONS.map((icon) => (
-                  <option value={icon.id} key={icon.id}>
-                    {icon.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                className="hp-button small ghost"
-                aria-label="Move tab left"
-                onClick={() => moveTab(index, -1)}
-                disabled={index === 0}
-              >
-                ←
-              </button>
-              <button
-                className="hp-button small ghost"
-                aria-label="Move tab right"
-                onClick={() => moveTab(index, 1)}
-                disabled={index === tabs.length - 1}
-              >
-                →
-              </button>
-            </div>
+            </span>
           </div>
-        ))
-      )}
-      <button
-        className="hp-button small"
-        onClick={addTab}
-        disabled={tabs.length >= registry.limits.max_chrome_tabs}
-      >
-        Add tab
-      </button>
-      <div className="hp-hint" style={{ marginTop: 8 }}>
-        A tab can only point at a screen in this document. The footer holds up
-        to {registry.limits.max_chrome_tabs} tabs.
+        ))}
       </div>
+
+      <div className="hp-display-add">
+        <select
+          className="hp-select"
+          aria-label="Screen to add to the display"
+          value={chosenAdd}
+          onChange={(event) => setAddId(event.target.value)}
+          disabled={available.length === 0}
+        >
+          {available.length === 0 ? (
+            <option value="">All screens are already in this display</option>
+          ) : (
+            available.map((screen) => (
+              <option value={screen.id} key={screen.key}>
+                {screen.id}
+              </option>
+            ))
+          )}
+        </select>
+        <button
+          className="hp-button small"
+          onClick={addScreen}
+          disabled={
+            !chosenAdd ||
+            available.length === 0 ||
+            display.order.length >= maxScreens
+          }
+        >
+          Add screen
+        </button>
+      </div>
+      <div className="hp-hint" style={{ marginTop: 8 }}>
+        Swiping follows this order and clamps at both ends. Screens left off the
+        display stay in the library and are reachable through card navigate
+        actions.
+      </div>
+
+      <div className="hp-divider" />
+      <h3 style={{ marginTop: 0 }}>Return to home</h3>
+      <div className="hp-timeout-row">
+        <input
+          className="hp-input"
+          type="number"
+          min={0}
+          max={maxReturn}
+          step={1}
+          value={display.return_after}
+          aria-label="Return to home timeout in seconds"
+          onChange={(event) => {
+            const value = Number.parseInt(event.target.value, 10);
+            if (!Number.isNaN(value)) {
+              commit({
+                return_after: clamp(Math.trunc(value), 0, maxReturn),
+              });
+            }
+          }}
+        />
+        <span className="hp-hint">seconds</span>
+      </div>
+      <div className="hp-quick-row">
+        {[0, 15, 30, 60].map((value) => (
+          <button
+            key={value}
+            className={`hp-button small ${
+              display.return_after === value ? "" : "ghost"
+            }`}
+            onClick={() => commit({ return_after: value })}
+          >
+            {value === 0 ? "Off" : `${value}s`}
+          </button>
+        ))}
+        <button
+          className="hp-button small ghost"
+          onClick={() => commit({ return_after: defaultReturn })}
+          disabled={display.return_after === defaultReturn}
+        >
+          Default
+        </button>
+      </div>
+      <div className="hp-hint">
+        After this many idle seconds on a non-home screen the panel slides home.
+        0 turns auto-return off. Any touch restarts the countdown.
+      </div>
+
+      <div className="hp-divider" />
+      <button
+        className="hp-button small danger"
+        onClick={() => {
+          if (
+            window.confirm(
+              "Remove this panel's display? The panel returns to its compiled-in default and its carousel assignment is discarded.",
+            )
+          ) {
+            onRemove();
+          }
+        }}
+      >
+        Remove display
+      </button>
     </div>
   );
 }
@@ -1076,21 +1179,10 @@ function ScreenChromeSettings({
         />
         Header
       </label>
-      <label className="hp-check">
-        <input
-          type="checkbox"
-          checked={chrome.footer.enabled && screen.chrome?.footer !== false}
-          disabled={!chrome.footer.enabled}
-          onChange={(event) =>
-            onScreenChromeChange(screen.key, {
-              footer: event.target.checked ? undefined : false,
-            })
-          }
-        />
-        Footer
-      </label>
       <div className="hp-hint">
-        Untick either one to remove it from this screen only.
+        Untick to remove the header from this screen only. Screens use the full
+        720 px height. The padlock lives in the header, so auto-return cannot be
+        locked on a screen without one.
       </div>
     </div>
   );

@@ -24,20 +24,27 @@ operations in Home Assistant are sent to the panel. The panel keeps
 working if Home Assistant is offline, and returns to its local relay
 page when a session is absent.
 
-Layout documents are stored per panel, validated against the firmware's
-pinned component registry, and delivered on connect. Admin services
-(`habi_panel.save_layout`, `get_layout`, `reset_layout`) and matching
-admin WebSocket commands save and push a layout.
+The editor authors one shared screen library for every paired panel,
+then assigns each panel a **display**: an ordered swipe carousel, a home
+screen, a return timeout, and its header chrome. The integration compiles
+a per-panel layout document from the library, validates it against the
+firmware's pinned component registry, and delivers it on connect. The
+legacy per-panel services (`habi_panel.save_layout`, `get_layout`,
+`reset_layout`) and matching admin WebSocket commands remain available;
+the editor uses the `habi_panel/library/get|save|reset` commands.
 
 The WYSIWYG editor is available at **Panel layout** in the sidebar
-(admin-only). It composes the panel's screens on a 720×720 canvas:
-drag, resize, snap, and flag overlaps; pick components from the palette;
+(admin-only). It composes the shared screens on a 720×720 canvas: drag,
+resize, snap, and flag overlaps; pick components from the palette;
 configure each card's entity, title, area-aware subtitle, and tap action;
-manage screens; and publish. The shared header and footer live in their
-own Chrome section: enable or disable them for the panel, edit the header
-title and widget visibility, choose footer tab labels/icons/order and
-target screens, or remove either one from an individual screen.
-The editor shows the revision the panel last applied, supports
+manage screens; and publish. The header lives in its own Chrome section;
+the display editor chooses the carousel order, home screen, and return
+timeout. Screens left off a display stay in the library for card
+navigation. The panel footer is gone: screens use the full height and
+swipe between carousel screens, sliding back to home after inactivity.
+A padlock in the header (shown on non-home screens) holds the current screen
+until it is pressed again or the panel returns home.
+The editor shows the selected panel’s applied revision, supports
 reset-to-default, duplicates, and a home-card preset. It uses a
 registry-driven web preview today; the real LVGL WASM preview is a
 follow-up.

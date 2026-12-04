@@ -5,15 +5,18 @@ import type {
   ChromeConfig,
   ChromeSlot,
   ComponentInfo,
+  DisplayConfig,
   Registry,
 } from "../types";
 
 interface PaletteProps {
   registry: Registry;
   chrome: ChromeConfig;
+  display: DisplayConfig | null;
   selectedChrome: ChromeSlot | null;
   onChromeChange: (chrome: ChromeConfig) => void;
   onSelectChrome: (slot: ChromeSlot | null) => void;
+  onCreateDisplay: () => void;
   onAdd: (name: string) => void;
   onPreset: () => void;
   disabled: boolean;
@@ -22,9 +25,11 @@ interface PaletteProps {
 export function Palette({
   registry,
   chrome,
+  display,
   selectedChrome,
   onChromeChange,
   onSelectChrome,
+  onCreateDisplay,
   onAdd,
   onPreset,
   disabled,
@@ -83,7 +88,7 @@ export function Palette({
         </div>
       </div>
       <div className="hp-card">
-        <h3>Chrome</h3>
+        <h3>Chrome &amp; display</h3>
         <div
           className={`hp-chrome-row ${
             selectedChrome === "header" ? "selected" : ""
@@ -93,7 +98,7 @@ export function Palette({
             <input
               type="checkbox"
               checked={chrome.header.enabled}
-              disabled={disabled}
+              disabled={disabled || !display}
               onChange={(event) =>
                 onChromeChange({
                   ...chrome,
@@ -106,41 +111,39 @@ export function Palette({
           <button
             className="hp-button small ghost"
             onClick={() => onSelectChrome("header")}
-            disabled={disabled || !chrome.header.enabled}
+            disabled={disabled || !display || !chrome.header.enabled}
           >
             Edit
           </button>
         </div>
         <div
           className={`hp-chrome-row ${
-            selectedChrome === "footer" ? "selected" : ""
+            selectedChrome === "display" ? "selected" : ""
           }`}
         >
-          <label>
-            <input
-              type="checkbox"
-              checked={chrome.footer.enabled}
-              disabled={disabled}
-              onChange={(event) =>
-                onChromeChange({
-                  ...chrome,
-                  footer: { ...chrome.footer, enabled: event.target.checked },
-                })
-              }
-            />
-            Footer
-          </label>
+          <span className="hp-chrome-label">
+            Display
+            {display ? (
+              <small>
+                {display.order.length} screen
+                {display.order.length === 1 ? "" : "s"} · home {display.home}
+              </small>
+            ) : null}
+          </span>
           <button
             className="hp-button small ghost"
-            onClick={() => onSelectChrome("footer")}
-            disabled={disabled || !chrome.footer.enabled}
+            onClick={() =>
+              display ? onSelectChrome("display") : onCreateDisplay()
+            }
+            disabled={disabled}
           >
-            Edit
+            {display ? "Edit" : "Create display"}
           </button>
         </div>
         <div className="hp-hint" style={{ marginTop: 8 }}>
-          Shared by every screen. Use Screen settings to remove the chrome from
-          one screen.
+          {display
+            ? "The display is this panel's carousel order and home screen. The header is shared by its screens."
+            : "This panel has no display yet. Create one to choose its carousel and home screen."}
         </div>
       </div>
       {hasPreset ? (

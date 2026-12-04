@@ -489,3 +489,206 @@ def test_rejects_service_action_on_a_sensor() -> None:
     )
     with pytest.raises(layout.LayoutError):
         layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def _display_document(**overrides: object) -> dict[str, object]:
+    """A two-screen document (home, rooms) for display/carousel tests."""
+    document = _document()
+    document["screens"].append({"id": "rooms", "instances": []})
+    document.update(overrides)
+    return document
+
+
+def test_accepts_display_order_and_bounds() -> None:
+    for return_after in (0, 30, const.MAX_RETURN_AFTER):
+        document = _display_document(
+            display={
+                "order": ["home", "rooms"],
+                "home": "home",
+                "return_after": return_after,
+            }
+        )
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_accepts_display_order_subset_of_screens() -> None:
+    document = _display_document(
+        display={"order": ["rooms"], "home": "rooms", "return_after": 30}
+    )
+    layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_accepts_legacy_footer_alongside_display() -> None:
+    document = _display_document(
+        chrome={
+            "header": {"enabled": True},
+            "footer": {
+                "enabled": True,
+                "tabs": [{"label": "Home", "target": "home"}],
+            },
+        },
+        display={"order": ["home", "rooms"], "home": "home", "return_after": 30},
+    )
+    layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_display_defaults_are_derived_from_screen_order() -> None:
+    assert layout.resolve_display(None, ["home", "rooms"]) == {
+        "order": ["home", "rooms"],
+        "home": "home",
+        "return_after": const.DEFAULT_RETURN_AFTER,
+    }
+    assert layout.resolve_display({}, ["rooms", "home"]) == {
+        "order": ["rooms", "home"],
+        "home": "home",
+        "return_after": const.DEFAULT_RETURN_AFTER,
+    }
+    assert layout.resolve_display({"order": ["rooms"]}, ["home", "rooms"]) == {
+        "order": ["rooms"],
+        "home": "rooms",
+        "return_after": const.DEFAULT_RETURN_AFTER,
+    }
+
+
+@pytest.mark.parametrize(
+    ("display", "message"),
+    [
+        (
+            {"order": [], "home": "home", "return_after": 30},
+            "non-empty list",
+        ),
+        (
+            {"order": ["missing"], "home": "missing", "return_after": 30},
+            "unknown screen",
+        ),
+        (
+            {"order": ["home", "home"], "home": "home", "return_after": 30},
+            "duplicate screen",
+        ),
+        (
+            {"order": ["home"], "home": "rooms", "return_after": 30},
+            "must be one of",
+        ),
+        (
+            {"order": ["home"], "home": "home", "return_after": -1},
+            "outside",
+        ),
+        (
+            {"order": ["home"], "home": "home", "return_after": 3601},
+            "outside",
+        ),
+        (
+            {"order": ["home"], "home": "home", "return_after": "30"},
+            "expected an integer",
+        ),
+        (
+            {"order": ["home"], "home": "home", "return_after": True},
+            "expected an integer",
+        ),
+        (
+            {
+                "order": ["home"],
+                "home": "home",
+                "return_after": 30,
+                "extra": True,
+            },
+            "unknown keys",
+        ),
+        (["home"], "expected an object"),
+        (
+            {"order": "home", "home": "home", "return_after": 30},
+            "expected a list",
+        ),
+        (
+            {"order": ["home"], "home": 1, "return_after": 30},
+            "expected a non-empty string",
+        ),
+        (
+            {"order": ["home"], "home": "home", "return_after": 30.0},
+            "expected an integer",
+        ),
+    ],
+)
+def test_rejects_bad_display(display: object, message: str) -> None:
+    with pytest.raises(layout.LayoutError, match=message):
+        layout.validate_document(
+            _display_document(display=display), _registry(), DEVICE_ID
+        )
+
+
+def test_rejects_display_order_longer_than_the_screen_cap() -> None:
+    screen_ids = [f"screen{index}" for index in range(const.MAX_LAYOUT_SCREENS + 1)]
+
+    with pytest.raises(layout.LayoutError, match="more than"):
+        layout.resolve_display({"order": screen_ids}, screen_ids)
+
+
+@pytest.mark.parametrize(
+    ("display", "message"),
+    [
+        (None, "expected an object"),
+        ({"home": "home"}, "required when display is present"),
+        ({"order": ["home"]}, "required when display is present"),
+    ],
+)
+def test_rejects_partial_or_null_display(display: object, message: str) -> None:
+    """A present display must match what the panel parses, not a default."""
+    with pytest.raises(layout.LayoutError, match=message):
+        layout.validate_document(
+            _display_document(display=display), _registry(), DEVICE_ID
+        )
+
+
+def test_strip_legacy_chrome_removes_footer_and_pinned_chrome() -> None:
+    document = {
+        "schema_version": 1,
+        "revision": 1,
+        "device": DEVICE_ID,
+        "chrome": {
+            "header": {"enabled": True},
+            "footer": {"enabled": True, "tabs": []},
+        },
+        "screens": [
+            {
+                "id": "home",
+                "instances": [
+                    {"component": "context_header", "pinned": True},
+                    {"component": "navigation_dock", "pinned": True},
+                ],
+                "chrome": {"header": False, "footer": False},
+            }
+        ],
+    }
+
+    clean = layout.strip_legacy_chrome(document)
+
+    assert "footer" not in clean["chrome"]
+    assert clean["screens"][0]["instances"] == []
+    assert clean["screens"][0]["chrome"] == {"header": False}
+    # The caller's document is not mutated.
+    assert "footer" in document["chrome"]
+    assert len(document["screens"][0]["instances"]) == 2
+
+
+def test_strip_legacy_chrome_keeps_pinned_header_without_chrome() -> None:
+    document = {
+        "schema_version": 1,
+        "revision": 1,
+        "device": DEVICE_ID,
+        "screens": [
+            {
+                "id": "home",
+                "instances": [
+                    {"component": "context_header", "pinned": True},
+                    {"component": "navigation_dock", "pinned": True},
+                ],
+            }
+        ],
+    }
+
+    clean = layout.strip_legacy_chrome(document)
+
+    # The legacy header is real; the dock is always ignored.
+    assert clean["screens"][0]["instances"] == [
+        {"component": "context_header", "pinned": True}
+    ]

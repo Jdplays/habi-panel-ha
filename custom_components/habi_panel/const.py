@@ -66,6 +66,16 @@ MAX_LAYOUT_BYTES: Final = 16 * 1024
 PANEL_WIDTH: Final = 720
 PANEL_HEIGHT: Final = 720
 LAYOUT_STORAGE_VERSION: Final = 1
+
+# The shared screen library is capped at the panel document's screen limit
+# because every panel receives every library screen.
+MAX_LIBRARY_SCREENS: Final = MAX_LAYOUT_SCREENS
+LIBRARY_STORAGE_VERSION: Final = 1
+
+# Auto-return to the display's home screen after this many seconds of
+# inactivity. 0 disables it; the panel and editor share these bounds.
+DEFAULT_RETURN_AFTER: Final = 30
+MAX_RETURN_AFTER: Final = 3600
 MAX_CARD_ID: Final = 32
 MAX_CARD_TEXT: Final = 48
 MAX_ENTITY_ID: Final = 128
@@ -96,11 +106,18 @@ WS_TYPE_LAYOUT_SAVE: Final = "habi_panel/layout/save"
 WS_TYPE_LAYOUT_RESET: Final = "habi_panel/layout/reset"
 WS_TYPE_LAYOUT_PANELS: Final = "habi_panel/layout/panels"
 WS_TYPE_REGISTRY_GET: Final = "habi_panel/registry/get"
+WS_TYPE_LIBRARY_GET: Final = "habi_panel/library/get"
+WS_TYPE_LIBRARY_SAVE: Final = "habi_panel/library/save"
+WS_TYPE_LIBRARY_RESET: Final = "habi_panel/library/reset"
 
 # Event fired on the HA bus whenever a panel's layout status changes
 # (connect, disconnect, status report, save, reset). The editor page
 # subscribes so its applied-revision indicator stays current.
 EVENT_LAYOUT_UPDATED: Final = f"{DOMAIN}_layout_updated"
+
+# Event fired when the shared screen library is saved or reset. The editor
+# subscribes to refresh the shared screens and display assignments.
+EVENT_LIBRARY_UPDATED: Final = f"{DOMAIN}_library_updated"
 
 # The editor is a custom frontend panel (``panel_custom``). Its module
 # and assets are served from the integration's ``static/`` directory.

@@ -2,9 +2,12 @@
 
 Status: phases 1–4 implemented, plus per-card live data for the home
 cards: relay state, layout authoring and delivery, the WYSIWYG editor,
-global header/footer chrome with per-screen removal, entity-backed
-lights, climate, and covers with titles, area-aware subtitles, and tap
-actions, plus an in-place heating popup with a temperature picker.
+a shared screen library with per-panel swipe displays, header chrome with
+per-screen removal, entity-backed lights, climate, and covers with titles,
+area-aware subtitles, and tap actions, plus an in-place heating popup with a
+temperature picker. The panel footer is gone: screens are full height and
+swipe between an editor-defined carousel, returning to the home screen after
+inactivity.
 The header's weather, temperatures and room subtitle, and the
 notification/timer lists (proxied from the standalone demo HTTP
 services) are HA-owned; the richer light layers remain the plan. The editor's
@@ -54,6 +57,7 @@ habi-ha/
     ├── switch.py          # panel-advertised relay switches (live state)
     ├── layout.py          # document codec: validation, checksum, revision,
     │                      #   registry checks
+    ├── library.py         # shared screens + per-panel display assignments
     ├── cards.py           # per-card entity/title/action metadata
     ├── layout_api.py      # admin WS commands for the editor page
     ├── registry.py        # loader for the vendored component registry
@@ -349,11 +353,13 @@ keeps the last known values if HA drops.
 
 The compiled header is a single row: large time with a small
 `date · room/title` subtitle on the left, indoor temperature, weather and
-outside temperature, then the notification and timer buttons. The back
-and settings buttons were removed; the panel's physical side button is
-Back on a short press and opens the local/settings page on a long press.
-The layout schema still accepts `back`/`panel` widget flags for old
-documents, but the firmware ignores them.
+outside temperature, then the padlock and the notification/timer buttons. The
+padlock is shown on non-home screens; pressing it stops the inactivity return
+until it is pressed again or the panel reaches home. The back and settings
+buttons were removed; the panel's physical side button is Back on a short press
+and opens the local/settings page on a long press. The layout schema still
+accepts `back`/`panel` widget flags for old documents, but the firmware ignores
+them.
 
 ### Notifications and timers
 
@@ -414,9 +420,65 @@ entity the overlay is a local preview and those messages are not sent.
   `cards` push. The panel-owned hardware path uses `relay_state` reports
   in the other direction instead.
 
+## The shared screen library
+
+The editor authors one screen library for every paired panel, then assigns
+each panel a **display**: an ordered carousel of library screens plus one
+home screen, its return timeout, and its header chrome. HA stores the
+library in its own store (not in a panel document):
+
+```json
+{
+  "schema_version": 1,
+  "revision": 12,
+  "screens": [
+    { "id": "home", "instances": [ "…" ] },
+    { "id": "rooms", "instances": [ "…" ] }
+  ],
+  "displays": {
+    "<config entry id>": {
+      "order": ["home", "rooms"],
+      "home": "home",
+      "return_after": 30,
+      "header": {
+        "enabled": true,
+        "title": "Kitchen",
+        "widgets": { "title": true, "clock": true, "inside": true,
+                     "weather": true, "notifications": true,
+                     "timers": true }
+      }
+    }
+  }
+}
+```
+
+- `screens` is capped at 8, the panel document's screen limit: every panel
+  receives every library screen, so a card in one screen can navigate to any
+  other library screen even when that screen is not on the panel's carousel.
+- `displays` is keyed by config entry id. `order` is a non-empty subset of
+  the library screens, `home` is one of `order`, and `return_after` is the
+  inactivity timeout in seconds (0 disables it). `header` is the per-display
+  header chrome, using the same shape as the panel document.
+- A screen can be left out of a display's `order` (design-only); it stays in
+  the library and is reachable from card `navigate` actions.
+- Saving the library assigns a new library revision, then compiles and
+  stores a fresh panel document for every assigned display. Each panel keeps
+  its own monotonic document revision. Panels without a display are reset to
+  their compiled-in UI.
+- On first read after an upgrade, HA migrates the stored per-panel documents
+  into a library: screens are merged by id (first document wins), and each
+  panel gets a display built from its old footer tab order (then any remaining
+  screens), its `display`/home when present, and its header. Legacy documents
+  without `chrome` keep their per-screen header removal, and a legacy document
+  with no pinned header keeps the header disabled.
+- The editor uses the admin WebSocket commands
+  `habi_panel/library/get`, `habi_panel/library/save`, and
+  `habi_panel/library/reset`; a save or reset fires
+  `habi_panel_library_updated`.
+
 ## The layout document (canonical format)
 
-JSON, one document per panel:
+JSON, one compiled document per panel:
 
 ```json
 {
@@ -431,14 +493,12 @@ JSON, one document per panel:
         "title": true, "clock": true, "inside": true, "weather": true,
         "notifications": true, "timers": true
       }
-    },
-    "footer": {
-      "enabled": true,
-      "tabs": [
-        { "label": "Home", "target": "home", "icon": "home" },
-        { "label": "Rooms", "target": "rooms", "icon": "rooms" }
-      ]
     }
+  },
+  "display": {
+    "order": ["home", "rooms"],
+    "home": "home",
+    "return_after": 30
   },
   "screens": [
     {
@@ -454,7 +514,7 @@ JSON, one document per panel:
     },
     {
       "id": "rooms",
-      "chrome": { "footer": false },
+      "chrome": { "header": false },
       "instances": [ "…" ]
     }
   ]
@@ -479,33 +539,37 @@ apply and is authoritative):
 - At most 8 screens, 24 instances per screen, 16 KiB for the document.
 - `component` must be a name from the registry of **the panel's own
   firmware**, and must be `placeable` there.
-- **Chrome.** `chrome` configures the panel-wide header and footer.
-  `header.enabled` and `footer.enabled` default to true; `header.title`
-  overrides the room name (empty/absent uses the panel device's area).
-  `header.widgets` toggles `title`, `clock`, `inside`, `weather`,
-  `notifications`, and `timers`; omitted widgets stay visible. The legacy
-  `back` and `panel` keys are still accepted but ignored — they moved to
-  the physical side button.
-  `header.weather_entity`, `indoor_entity`, and `outdoor_entity` are
-  optional entity overrides for live header data; blank values are
-  auto-detected. `footer.tabs` holds at most four `{label, target, icon}`
-  entries, each
-  target naming an existing screen; `icon` is a short slug from the
-  firmware's fixed glyph set (for example `home`, `rooms`, `lights`).
-  The panel hides unused dock slots and shows tabs in document order.
-- **Per-screen chrome.** A screen may set `chrome.header` or
-  `chrome.footer` to `false` to remove that shared chrome on that screen
-  only. It cannot add chrome the panel-wide config disabled.
+- **Display.** When `display` is present, `order` and `home` are required;
+  `return_after` may be omitted and defaults to 30. `order` is an ordered
+  subset of the document's screens (unique, non-empty, at most 8);
+  `home` is one of them. `return_after` is 0–3600 seconds; 0 disables the
+  inactivity return. When `display` is entirely absent (legacy documents)
+  the panel derives `order` from document order, `home` from `"home"` or
+  the first screen, and `return_after` from the 30-second default.
+- **Chrome.** `chrome.header` configures the panel-wide header.
+  `header.enabled` defaults to true; `header.title` overrides the room
+  name (empty/absent uses the panel device's area). `header.widgets`
+  toggles `title`, `clock`, `inside`, `weather`, `notifications`, and
+  `timers`; omitted widgets stay visible. The legacy `back` and `panel`
+  keys are still accepted but ignored — they moved to the physical side
+  button. `header.weather_entity`, `indoor_entity`, and `outdoor_entity`
+  are optional entity overrides for live header data; blank values are
+  auto-detected. `chrome.footer` is legacy-only: old documents may carry
+  it, but the panel never renders a footer and HA never emits one.
+- **Per-screen chrome.** A screen may set `chrome.header` to `false` to
+  remove the header on that screen only. It cannot add chrome the
+  panel-wide config disabled. `chrome.footer` is accepted for legacy
+  documents and ignored.
 - **Pinned vs placed.** Legacy documents may still list
-  `context_header`/`navigation_dock` as pinned instances; the editor
-  migrates those into `chrome` on load. When `chrome` is present the
-  panel ignores pinned chrome instances and builds the configured chrome
-  itself. Content components are freely placed in the band between the
-  visible chrome (`y` 184…628 with both bands, more room when a band is
-  removed).
+  `context_header`/`navigation_dock` as pinned instances; the editor,
+  migration, and the save path strip them when `chrome` is present. When
+  `chrome` is present the panel builds the configured header itself. Content
+  components are freely placed over the full 720 px height below the visible
+  header. HA also strips legacy `chrome.footer` and per-screen
+  `chrome.footer` before storing or sending a document.
 - `x`/`y` within 0…719; `w`/`h` within the component's min/max size;
-  non-pinned instances must not overlap (editor-enforced; the panel
-  checks bounds, not overlap).
+  non-pinned instances are flagged when they overlap, but publishing is
+  not blocked (the panel checks bounds, not overlap).
 - `bindings` map the component's declared slots to subjects listed in
   the registry's `subjects` (derived from `globals.xml`), with matching
   int/string/float types. The data model is fixed — a document can
@@ -518,14 +582,14 @@ apply and is authoritative):
   characters; an explicit empty subtitle hides it. `action` is `none`,
   `toggle`, `turn_on`, `turn_off`, `navigate`, or `popup`; service
   actions require a controllable entity, and `navigate` requires an
-  existing screen id in `action_target`. `popup` is `heating` and
-  requires `action: "popup"` on a `heating_card`; the popup needs a
-  `climate` control entity, which is `popup_entity` when the card itself
-  shows a `sensor`, or the card's own `entity` when that is a climate.
-  The card can therefore show a room sensor while the overlay sets the
-  thermostat. Both may be omitted to publish a preview: the card and
-  overlay use the compiled-in demo values and the popup does not send
-  Home Assistant actions.
+  existing screen id in `action_target` (including a design-only screen).
+  `popup` is `heating` and requires `action: "popup"` on a
+  `heating_card`; the popup needs a `climate` control entity, which is
+  `popup_entity` when the card itself shows a `sensor`, or the card's
+  own `entity` when that is a climate. The card can therefore show a room
+  sensor while the overlay sets the thermostat. Both may be omitted to
+  publish a preview: the card and overlay use the compiled-in demo values
+  and the popup does not send Home Assistant actions.
 - The document has no `checksum` member. HA hashes the UTF-8 bytes of
   `layout` as sent; the panel hashes the same bytes off the wire. No
   canonical-JSON encoding is required on either side.
@@ -718,15 +782,20 @@ The boundary with the LVGL Pro editor:
 
 UX:
 
-- A 720×720 canvas (zoomable) with a screen selector for the document's
-  screens.
+- A 720×720 canvas (zoomable) with a screen selector for the shared
+  library's screens.
 - Palette on the left: the `placeable && !pinned` components from the
-  panel's registry, at their default sizes. Header and footer are a
-  separate **Chrome** card, not palette components: each can be enabled
-  or disabled for the panel, and selected on the canvas to edit it.
+  panel's registry, at their default sizes. The header and the selected
+  panel's display are a separate **Chrome & display** card, not palette
+  components: the header can be enabled or disabled and selected on the
+  canvas; the display opens the carousel editor.
+- Screens are shared by every panel. A panel picker at the top chooses
+  which display (and therefore which header) is being edited without
+  reloading the screen library. Each display has its own ordered carousel,
+  home screen, return timeout, and header chrome.
 - Select, drag, and resize instances; snap to an 8 px grid and to screen
-  edges; overlaps flagged. The shared header/footer render as selectable
-  bands at top and bottom.
+  edges; overlaps flagged. The header renders as a selectable band at the
+  top; there is no bottom band, so content can use the full height.
 - Selecting an instance shows its **Card content**: a searchable entity
   picker limited to the component's domains (heating cards narrow sensors
   to temperature sensors), title, subtitle mode (auto room / hidden /
@@ -743,19 +812,24 @@ UX:
   (clock, indoor/outside values, weather, notifications, timers), and the
   weather/indoor/outdoor entity pickers for live data. The demo-service
   URLs live in the integration's Configure/options dialog, not the layout.
-  Selecting the footer edits up to four tabs: label, target screen, icon,
-  and order. The Screen inspector can remove either shared band from the
-  current screen without changing other screens.
+- Selecting the display edits its carousel order (add, remove, reorder),
+  its home screen, and its return timeout (default 30 seconds; 0 disables
+  auto-return). Screens left off the carousel stay in the library and are
+  reachable through card `navigate` actions. The Screen inspector can
+  remove the header from the current screen without changing other
+  screens.
 - **Live preview:** the canvas renders the *actual* LVGL components via
   the project's exported `lved-runtime` WASM build, so the preview is the
   real thing, including fonts and bindings. The fallback is a plain web
   renderer consuming the same registry and XML.
-- Save: bump `revision`, validate against the panel's registry, and send
-  the document in a fresh checksum envelope to any open panel session (a
-  panel that reconnects later receives it in its bootstrap). The page
-  shows the revision last applied by the panel (from the panel's
-  `status`) against the current unsaved revision, so a rejected document
-  is visibly stuck at the old revision.
+- Save: validate the library against the panel's registry, bump the
+  library revision, compile a fresh panel document for every assigned
+  display, and send each one in a checksum envelope to its open panel
+  session (a panel that reconnects later receives it in its bootstrap).
+  Panels without a display are reset to their compiled-in UI. The page
+  shows the selected panel’s applied revision (from its `status`) and the
+  publish result for every panel; a rejected document is visibly stuck
+  at the old revision.
 
 ### Editor implementation (phase 4)
 
@@ -767,27 +841,38 @@ committed so HACS installs work without a Node toolchain.
 
 It talks only to admin WebSocket commands:
 
+- `habi_panel/library/get` returns the shared screen library and one row
+  per paired panel, including its display assignment and live state.
+- `habi_panel/library/save` validates the library, compiles and pushes a
+  document to every assigned display, resets unassigned panels, and
+  returns the saved library, panel rows, and per-panel push results.
+- `habi_panel/library/reset` removes one display (with an `entry_id`) or
+  clears the whole library and resets the affected panels.
 - `habi_panel/layout/panels` lists paired panels with the same live state
   as `layout/get`, plus `has_layout` / `is_reset` for the empty state.
 - `habi_panel/registry/get` returns the vendored registry (components,
   bindings, subjects) and the document limits, so the palette and binding
   dropdowns cannot drift from the Python validator.
-- `habi_panel/layout/get|save|reset` are the phase-3 commands.
+- `habi_panel/layout/get|save|reset` remain the legacy per-panel
+  commands.
 
 `EVENT_LAYOUT_UPDATED` (`habi_panel_layout_updated`) is fired on connect,
-disconnect, status, save, and reset. The page subscribes to it to keep
-the applied-revision indicator current without polling.
+disconnect, status, save, and reset. `EVENT_LIBRARY_UPDATED`
+(`habi_panel_library_updated`) is fired when the shared library is saved
+or reset. The page subscribes to both to keep the applied-revision
+indicator and the shared screens current without polling.
 
-The canvas snaps to an 8 px grid, clamps moved/resized cards to the band
-between the visible chrome, and flags overlaps without blocking publish
-(the panel checks bounds, not overlap). Header and footer are edited as
-shared chrome, not palette components: the Chrome card enables them, the
-canvas bands select them, the inspector edits the header title and footer
-tabs, and Screen settings can remove either band on one screen. The
-instance inspector edits x/y/w/h and one dropdown per declared slot,
-filtered to subjects of the matching type. Duplicate (instance or
-screen), delete, keyboard nudge, the home-card preset, and
-reset-to-default are included.
+The canvas snaps to an 8 px grid, clamps moved/resized cards to the full
+height below the visible header, and flags overlaps without blocking
+publish (the panel checks bounds, not overlap). The header is edited as
+shared chrome for the selected display, not a palette component: the
+Chrome & display card enables it, the canvas band selects it, and the
+inspector edits its title, widgets, and live-data entities. The display
+inspector edits the carousel order, home screen, and return timeout.
+Screen settings can remove the header on one screen. The instance
+inspector edits x/y/w/h and one dropdown per declared slot, filtered to
+subjects of the matching type. Duplicate (instance or screen), delete,
+keyboard nudge, the home-card preset, and reset-to-default are included.
 
 Preview rendering: this phase ships the fallback web renderer described
 above — the canvas draws cards from registry metadata and shows their
@@ -837,11 +922,12 @@ contract.
    screen; promoting the remaining screens is follow-on work.
 4. **Editor:** canvas MVP (move/resize/publish) → bindings → polish
    (duplicates, presets, reset-to-default). — *Done:* the admin panel,
-   canvas with snapping/overlap flags, palette, global header/footer
+   canvas with snapping/overlap flags, palette, a shared screen library
+   with per-panel swipe displays (order, home, return timeout), header
    chrome with per-screen removal, binding inspector, publish/reset with
-   revision tracking, duplicate/delete and the home-card preset. The
-   LVGL WASM live preview is the remaining follow-up; the web renderer is
-   in place.
+   per-panel revision tracking, duplicate/delete and the home-card preset.
+   The LVGL WASM live preview is the remaining follow-up; the web renderer
+   is in place.
 
 **Later — media:** camera selection and encoding settings, frame push
 over the session's `media` envelope.

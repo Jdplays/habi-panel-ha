@@ -5,6 +5,9 @@ import type {
   Hass,
   LayoutDocument,
   LayoutGetResult,
+  LibraryDocument,
+  LibraryGetResult,
+  LibrarySaveResult,
   PanelsResult,
   Registry,
 } from "./types";
@@ -15,6 +18,9 @@ export const WS = {
   get: "habi_panel/layout/get",
   save: "habi_panel/layout/save",
   reset: "habi_panel/layout/reset",
+  libraryGet: "habi_panel/library/get",
+  librarySave: "habi_panel/library/save",
+  libraryReset: "habi_panel/library/reset",
 } as const;
 
 export function fetchPanels(hass: Hass): Promise<PanelsResult> {
@@ -89,6 +95,39 @@ export function subscribeLayout(
       callback(entryId);
     }
   }, "habi_panel_layout_updated");
+}
+
+export function fetchLibrary(hass: Hass): Promise<LibraryGetResult> {
+  return hass.connection.sendMessagePromise<LibraryGetResult>({
+    type: WS.libraryGet,
+  });
+}
+
+export function saveLibrary(
+  hass: Hass,
+  library: LibraryDocument,
+): Promise<LibrarySaveResult> {
+  return hass.connection.sendMessagePromise<LibrarySaveResult>({
+    type: WS.librarySave,
+    library,
+  });
+}
+
+export function resetLibrary(
+  hass: Hass,
+  entryId?: string,
+): Promise<LibraryGetResult> {
+  return hass.connection.sendMessagePromise<LibraryGetResult>({
+    type: WS.libraryReset,
+    ...(entryId ? { entry_id: entryId } : {}),
+  });
+}
+
+export function subscribeLibrary(
+  hass: Hass,
+  callback: () => void,
+): Promise<() => void> {
+  return hass.connection.subscribeEvents(() => callback(), "habi_panel_library_updated");
 }
 
 export function errorMessage(error: unknown): string {

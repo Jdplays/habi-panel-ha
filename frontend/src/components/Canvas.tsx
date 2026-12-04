@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent, PointerEvent as ReactPointerEvent } from "react";
 
 import {
-  chromeIconMdi,
   chromeMetrics,
   chromeVisible,
   clamp,
@@ -136,7 +135,7 @@ export function Canvas({
     () => chromeMetrics(registry, visible),
     [registry, visible],
   );
-  const contentBottom = registry.limits.panel_height - chrome.bottom;
+  const contentBottom = registry.limits.panel_height;
 
   useEffect(() => {
     if (!drag) {
@@ -271,26 +270,10 @@ export function Canvas({
                 <ChromeBand
                   key={component.name}
                   component={component}
-                  slot="header"
-                  position="top"
                   height={component.default_size?.[1] ?? 0}
                   chrome={chromeConfig}
                   selected={selectedChrome === "header"}
                   onSelect={() => onSelectChrome("header")}
-                />
-              ))
-            : null}
-          {visible.footer
-            ? chrome.bottomComponents.map((component) => (
-                <ChromeBand
-                  key={component.name}
-                  component={component}
-                  slot="footer"
-                  position="bottom"
-                  height={component.default_size?.[1] ?? 0}
-                  chrome={chromeConfig}
-                  selected={selectedChrome === "footer"}
-                  onSelect={() => onSelectChrome("footer")}
                 />
               ))
             : null}
@@ -421,16 +404,12 @@ export function Canvas({
 
 function ChromeBand({
   component,
-  slot,
-  position,
   height,
   chrome,
   selected,
   onSelect,
 }: {
   component: ComponentInfo;
-  slot: ChromeSlot;
-  position: "top" | "bottom";
   height: number;
   chrome: ChromeConfig;
   selected: boolean;
@@ -438,9 +417,9 @@ function ChromeBand({
 }) {
   return (
     <div
-      className={`hp-pinned ${position} ${selected ? "selected" : ""}`}
+      className={`hp-pinned top ${selected ? "selected" : ""}`}
       style={{ height: `${height}px` }}
-      aria-label={`${component.name} (shared ${slot})`}
+      aria-label={`${component.name} (shared header)`}
       role="button"
       tabIndex={0}
       onPointerDown={(event) => {
@@ -456,45 +435,27 @@ function ChromeBand({
     >
       <div className="hp-pinned-head">
         <ha-icon icon={component.icon} />
-        <span className="hp-pinned-name">
-          {slot === "header" ? "Header" : "Footer"}
-        </span>
+        <span className="hp-pinned-name">Header</span>
         <span className="hp-locked">Shared</span>
       </div>
-      {slot === "header" ? (
-        <div className="hp-pinned-preview">
-          {chrome.header.widgets.title ? (
-            <strong>{chrome.header.title.trim() || "Date + room"}</strong>
-          ) : null}
-          {[
-            chrome.header.widgets.clock ? "Time" : "",
-            chrome.header.widgets.inside ? "Inside" : "",
-            chrome.header.widgets.weather ? "Weather + outside" : "",
-            chrome.header.widgets.notifications ? "Notifications" : "",
-            chrome.header.widgets.timers ? "Timers" : "",
-          ]
-            .filter(Boolean)
-            .map((label) => (
-              <span className="hp-pinned-meta" key={label}>
-                {label}
-              </span>
-            ))}
-        </div>
-      ) : (
-        <div className="hp-pinned-tabs">
-          {chrome.footer.tabs.length === 0 ? (
-            <span className="hp-pinned-meta">No tabs</span>
-          ) : (
-            chrome.footer.tabs.map((tab) => (
-              <span className="hp-chrome-chip" key={tab.target}>
-                <ha-icon icon={chromeIconMdi(tab.icon)} />
-                {tab.label}
-                <small>{tab.target}</small>
-              </span>
-            ))
-          )}
-        </div>
-      )}
+      <div className="hp-pinned-preview">
+        {chrome.header.widgets.title ? (
+          <strong>{chrome.header.title.trim() || "Date + room"}</strong>
+        ) : null}
+        {[
+          chrome.header.widgets.clock ? "Time" : "",
+          chrome.header.widgets.inside ? "Inside" : "",
+          chrome.header.widgets.weather ? "Weather + outside" : "",
+          chrome.header.widgets.notifications ? "Notifications" : "",
+          chrome.header.widgets.timers ? "Timers" : "",
+        ]
+          .filter(Boolean)
+          .map((label) => (
+            <span className="hp-pinned-meta" key={label}>
+              {label}
+            </span>
+          ))}
+      </div>
     </div>
   );
 }

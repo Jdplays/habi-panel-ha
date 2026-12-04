@@ -11,9 +11,11 @@ into the envelope, so neither side needs a canonical JSON encoder.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -23,10 +25,11 @@ from . import cards, const
 from .registry import Registry
 
 TOP_LEVEL_KEYS = frozenset(
-    {"schema_version", "revision", "device", "chrome", "screens"}
+    {"schema_version", "revision", "device", "chrome", "display", "screens"}
 )
 SCREEN_KEYS = frozenset({"id", "instances", "chrome"})
 CHROME_KEYS = frozenset({"header", "footer"})
+DISPLAY_KEYS = frozenset({"order", "home", "return_after"})
 CHROME_HEADER_KEYS = frozenset(
     {
         "enabled",
@@ -129,49 +132,59 @@ def _validate_screen_chrome(chrome: Any, path: str) -> None:
         _boolean(chrome[key], f"{path}.{key}")
 
 
+def validate_header(header: Any, path: str) -> None:
+    """Validate the shared header object shape (used by documents and library)."""
+    if not isinstance(header, dict):
+        _fail(path, "expected an object")
+    _check_keys(header, CHROME_HEADER_KEYS, path)
+    if "enabled" in header:
+        _boolean(header["enabled"], f"{path}.enabled")
+    if "title" in header:
+        _card_text(header["title"], f"{path}.title")
+    widgets = header.get("widgets")
+    if widgets is not None:
+        if not isinstance(widgets, dict):
+            _fail(f"{path}.widgets", "expected an object")
+        _check_keys(widgets, CHROME_HEADER_WIDGETS, f"{path}.widgets")
+        for name, visible in widgets.items():
+            _boolean(visible, f"{path}.widgets.{name}")
+    for key, domain in (
+        ("weather_entity", "weather"),
+        ("indoor_entity", "sensor"),
+        ("outdoor_entity", "sensor"),
+    ):
+        value = header.get(key)
+        if value is None:
+            continue
+        entity = _string(value, f"{path}.{key}")
+        if len(entity) > const.MAX_ENTITY_ID:
+            _fail(
+                f"{path}.{key}",
+                f"longer than {const.MAX_ENTITY_ID} characters",
+            )
+        if not cards.ENTITY_ID.match(entity):
+            _fail(
+                f"{path}.{key}",
+                "expected a Home Assistant entity id",
+            )
+        if entity.split(".", 1)[0] != domain:
+            _fail(f"{path}.{key}", f"expected a {domain} entity")
+
+
 def _validate_chrome(chrome: Any, path: str, screen_ids: set[str]) -> None:
-    """The panel-wide header and footer configuration."""
+    """The panel-wide header and footer configuration.
+
+    ``chrome.footer`` is legacy-only: old documents may carry it and it is
+    still validated, but the panel never renders a footer and HA never
+    emits one.
+    """
     if not isinstance(chrome, dict):
         _fail(path, "expected an object")
     _check_keys(chrome, CHROME_KEYS, path)
 
     header = chrome.get("header")
     if header is not None:
-        if not isinstance(header, dict):
-            _fail(f"{path}.header", "expected an object")
-        _check_keys(header, CHROME_HEADER_KEYS, f"{path}.header")
-        if "enabled" in header:
-            _boolean(header["enabled"], f"{path}.header.enabled")
-        if "title" in header:
-            _card_text(header["title"], f"{path}.header.title")
-        widgets = header.get("widgets")
-        if widgets is not None:
-            if not isinstance(widgets, dict):
-                _fail(f"{path}.header.widgets", "expected an object")
-            _check_keys(widgets, CHROME_HEADER_WIDGETS, f"{path}.header.widgets")
-            for name, visible in widgets.items():
-                _boolean(visible, f"{path}.header.widgets.{name}")
-        for key, domain in (
-            ("weather_entity", "weather"),
-            ("indoor_entity", "sensor"),
-            ("outdoor_entity", "sensor"),
-        ):
-            value = header.get(key)
-            if value is None:
-                continue
-            entity = _string(value, f"{path}.header.{key}")
-            if len(entity) > const.MAX_ENTITY_ID:
-                _fail(
-                    f"{path}.header.{key}",
-                    f"longer than {const.MAX_ENTITY_ID} characters",
-                )
-            if not cards.ENTITY_ID.match(entity):
-                _fail(
-                    f"{path}.header.{key}",
-                    "expected a Home Assistant entity id",
-                )
-            if entity.split(".", 1)[0] != domain:
-                _fail(f"{path}.header.{key}", f"expected a {domain} entity")
+        validate_header(header, f"{path}.header")
 
     footer = chrome.get("footer")
     if footer is None:
@@ -215,6 +228,126 @@ def _validate_chrome(chrome: Any, path: str, screen_ids: set[str]) -> None:
                 )
             if not CHROME_ICON.match(icon):
                 _fail(f"{tab_path}.icon", "use only lowercase letters, digits or '_'")
+
+
+def resolve_display(
+    display: Any,
+    screen_order: Sequence[str],
+    path: str = "display",
+) -> dict[str, Any]:
+    """Return a complete display object, applying defaults for absent fields.
+
+    A ``display`` is optional in old documents. When it is absent (or a
+    field is omitted) the panel derives the carousel from document order:
+    ``order`` is every screen id, ``home`` is ``"home"`` when present else
+    the first screen, and ``return_after`` is the default.
+    """
+    if display is None:
+        display = {}
+    if not isinstance(display, dict):
+        _fail(path, "expected an object")
+    _check_keys(display, DISPLAY_KEYS, path)
+
+    order = display.get("order")
+    if order is None:
+        order = list(screen_order)
+    else:
+        if not isinstance(order, list):
+            _fail(f"{path}.order", "expected a list")
+        if not order:
+            _fail(f"{path}.order", "expected a non-empty list")
+        if len(order) > const.MAX_LAYOUT_SCREENS:
+            _fail(
+                f"{path}.order",
+                f"more than {const.MAX_LAYOUT_SCREENS} screens",
+            )
+        seen: set[str] = set()
+        for index, screen_id in enumerate(order):
+            item_path = f"{path}.order[{index}]"
+            screen_id = _string(screen_id, item_path)
+            if screen_id not in screen_order:
+                _fail(item_path, f"unknown screen {screen_id!r}")
+            if screen_id in seen:
+                _fail(item_path, f"duplicate screen {screen_id!r}")
+            seen.add(screen_id)
+        order = list(order)
+
+    if not order:
+        _fail(f"{path}.order", "expected a non-empty list")
+
+    home = display.get("home")
+    if home is None:
+        home = "home" if "home" in order else order[0]
+    else:
+        home = _string(home, f"{path}.home")
+        if home not in order:
+            _fail(f"{path}.home", "must be one of display.order")
+
+    return_after = display.get("return_after")
+    if return_after is None:
+        return_after = const.DEFAULT_RETURN_AFTER
+    else:
+        return_after = _int(return_after, f"{path}.return_after")
+        if not 0 <= return_after <= const.MAX_RETURN_AFTER:
+            _fail(
+                f"{path}.return_after",
+                f"outside 0..{const.MAX_RETURN_AFTER}",
+            )
+
+    return {"order": order, "home": home, "return_after": return_after}
+
+
+def validate_display(
+    display: Any,
+    screen_order: Sequence[str],
+    path: str = "display",
+) -> None:
+    """Raise :class:`LayoutError` unless ``display`` is valid for the screens."""
+    resolve_display(display, screen_order, path)
+
+
+def strip_legacy_chrome(document: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy with the removed footer and superseded pinned chrome.
+
+    The footer is legacy-only. When a document carries ``chrome`` the panel
+    builds the header itself, so pinned ``context_header``/``navigation_dock``
+    instances are redundant and should not consume document bytes or instance
+    slots. A truly legacy document without ``chrome`` keeps its pinned header
+    (there is no document-level header to replace it).
+    """
+    clean = copy.deepcopy(document)
+    chrome = clean.get("chrome")
+    has_chrome = isinstance(chrome, dict)
+    if has_chrome:
+        chrome.pop("footer", None)
+
+    screens = clean.get("screens")
+    if not isinstance(screens, list):
+        return clean
+    for screen in screens:
+        if not isinstance(screen, dict):
+            continue
+        screen_chrome = screen.get("chrome")
+        if isinstance(screen_chrome, dict):
+            screen_chrome.pop("footer", None)
+            if not screen_chrome:
+                screen.pop("chrome", None)
+        instances = screen.get("instances")
+        if isinstance(instances, list):
+            screen["instances"] = [
+                instance
+                for instance in instances
+                if not (
+                    isinstance(instance, dict)
+                    and (
+                        instance.get("component") == "navigation_dock"
+                        or (
+                            has_chrome and instance.get("component") == "context_header"
+                        )
+                    )
+                )
+            ]
+    return clean
 
 
 def _check_size_pair(
@@ -477,6 +610,7 @@ def validate_document(document: Any, registry: Registry, device_id: str) -> None
         _fail("document", f"larger than {const.MAX_LAYOUT_BYTES} bytes")
 
     seen_ids: set[str] = set()
+    screen_order: list[str] = []
     for index, screen in enumerate(screens):
         path = f"screens[{index}]"
         if not isinstance(screen, dict):
@@ -488,9 +622,19 @@ def validate_document(document: Any, registry: Registry, device_id: str) -> None
         if screen_id in seen_ids:
             _fail(f"{path}.id", f"duplicate screen id {screen_id!r}")
         seen_ids.add(screen_id)
+        screen_order.append(screen_id)
 
     if "chrome" in document:
         _validate_chrome(document["chrome"], "chrome", seen_ids)
+
+    if "display" in document:
+        display = document["display"]
+        if not isinstance(display, dict):
+            _fail("display", "expected an object")
+        for key in ("order", "home"):
+            if key not in display:
+                _fail(f"display.{key}", "required when display is present")
+        validate_display(display, screen_order)
 
     seen_cards: set[str] = set()
     for index, screen in enumerate(screens):

@@ -412,3 +412,23 @@ async def test_ws_unknown_entry(
     response = await client.receive_json()
     assert response["success"] is False
     assert response["error"]["code"] == "not_found"
+
+
+async def test_save_layout_strips_legacy_footer_and_pinned_chrome(
+    hass: HomeAssistant, paired_panel: MockConfigEntry, panel_identity
+) -> None:
+    """The saved/pushed document never carries the removed footer."""
+    document = _document(panel_identity.device_id)
+    document["chrome"] = {
+        "header": {"enabled": True},
+        "footer": {"enabled": True, "tabs": []},
+    }
+
+    saved, _ = await _manager(hass).async_save_layout(paired_panel, document)
+
+    assert saved["chrome"] == {"header": {"enabled": True}}
+    for screen in saved["screens"]:
+        assert all(
+            instance.get("component") not in {"context_header", "navigation_dock"}
+            for instance in screen["instances"]
+        )

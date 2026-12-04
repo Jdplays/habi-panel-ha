@@ -87,6 +87,9 @@ async def test_registry_command_returns_editor_contract(
         "max_chrome_title": const.MAX_CARD_TEXT,
         "max_chrome_icon": const.MAX_CHROME_ICON,
         "chrome_header_widgets": list(const.CHROME_HEADER_WIDGETS),
+        "default_return_after": const.DEFAULT_RETURN_AFTER,
+        "max_return_after": const.MAX_RETURN_AFTER,
+        "max_library_screens": const.MAX_LIBRARY_SCREENS,
     }
 
 

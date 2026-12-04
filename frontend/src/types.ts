@@ -37,6 +37,10 @@ export interface Limits {
   max_chrome_title: number;
   max_chrome_icon: number;
   chrome_header_widgets: string[];
+  /** Library/display limits; optional for older registries. */
+  default_return_after?: number;
+  max_return_after?: number;
+  max_library_screens?: number;
 }
 
 export interface Registry {
@@ -85,12 +89,6 @@ export type ChromeHeaderWidget =
 
 export type ChromeWidgets = Record<ChromeHeaderWidget, boolean>;
 
-export interface ChromeTab {
-  label: string;
-  target: string;
-  icon: string;
-}
-
 export interface ChromeHeader {
   enabled: boolean;
   title: string;
@@ -100,20 +98,28 @@ export interface ChromeHeader {
   outdoor_entity?: string;
 }
 
-export interface ChromeFooter {
-  enabled: boolean;
-  tabs: ChromeTab[];
-}
-
 export interface ChromeConfig {
   header: ChromeHeader;
-  footer: ChromeFooter;
 }
 
 /** Per-screen removals; an omitted flag means “use the global setting”. */
 export interface ScreenChrome {
   header?: boolean;
-  footer?: boolean;
+}
+
+/** One panel's carousel assignment inside the shared library. */
+export interface DisplayConfig {
+  order: string[];
+  home: string;
+  return_after: number;
+  header: ChromeHeader;
+}
+
+/** The subset of a display that travels to a panel. */
+export interface PanelDisplay {
+  order: string[];
+  home: string;
+  return_after: number;
 }
 
 export interface LayoutScreen {
@@ -127,7 +133,25 @@ export interface LayoutDocument {
   revision: number;
   device: string;
   chrome?: ChromeConfig;
+  display?: PanelDisplay;
   screens: LayoutScreen[];
+}
+
+/** The integration's shared screen library and per-panel displays. */
+export interface LibraryDocument {
+  schema_version: number;
+  revision: number;
+  screens: LayoutScreen[];
+  displays: Record<string, DisplayConfig>;
+}
+
+export interface LibraryGetResult {
+  library: LibraryDocument;
+  panels: PanelInfo[];
+}
+
+export interface LibrarySaveResult extends LibraryGetResult {
+  results: Record<string, { pushed: boolean; revision: number }>;
 }
 
 export interface LayoutState {
@@ -144,6 +168,8 @@ export interface PanelInfo extends LayoutState {
   device_id: string;
   has_layout: boolean;
   is_reset: boolean;
+  /** Present on library/get and library/save panel rows. */
+  display?: DisplayConfig | null;
 }
 
 export interface PanelsResult {
@@ -165,7 +191,7 @@ export interface DraftScreen {
   chrome?: ScreenChrome;
 }
 
-export type ChromeSlot = "header" | "footer";
+export type ChromeSlot = "header" | "display";
 
 export interface Rect {
   x: number;
