@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import ServiceValidationError, Unauthorized
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
 
 from custom_components.habi_panel import const, layout
@@ -51,6 +52,31 @@ async def test_hello_without_layout_sends_no_bootstrap(
     await _hello(conn, panel_identity.device_id)
     assert (await conn.next_message())["type"] == const.TYPE_HEADER
     assert await conn.next_message_or_none(0.1) is None
+    await conn.close()
+
+
+async def test_header_clock_timer_pushes_with_the_interval_argument(
+    hass: HomeAssistant,
+    paired_panel: MockConfigEntry,
+    panel_identity,
+    connect_panel,
+) -> None:
+    """The minute timer passes the current time, so the push must accept it.
+
+    ``async_track_time_interval`` calls its callback with a ``now`` argument;
+    a two-argument ``_send_header`` raised ``TypeError`` and the panel clock
+    only advanced when some header entity happened to change.
+    """
+    conn = await connect_panel(hass.http.app, panel_identity.access_token)
+    await _hello(conn, panel_identity.device_id)
+    assert (await conn.next_message())["type"] == const.TYPE_HEADER
+
+    _manager(hass)._send_header(paired_panel, dt_util.utcnow())
+
+    header = await conn.next_message_of_type(const.TYPE_HEADER)
+    assert header is not None
+    assert header["type"] == const.TYPE_HEADER
+    assert header["time"]
     await conn.close()
 
 

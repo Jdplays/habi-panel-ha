@@ -1084,8 +1084,13 @@ class SessionManager:
             clock_unsubscribe()
         self._header_configs.pop(entry_id, None)
 
-    def _send_header(self, entry: ConfigEntry) -> None:
-        """Push the current clock, weather, and temperatures to the panel."""
+    def _send_header(self, entry: ConfigEntry, _now: dt.datetime | None = None) -> None:
+        """Push the current clock, weather, and temperatures to the panel.
+
+        ``async_track_time_interval`` calls this with the current time, and
+        the session/save paths call it directly; the extra argument is
+        accepted so the minute timer can drive the panel clock.
+        """
         session = self.session_for_entry(entry.entry_id)
         if session is None:
             return
