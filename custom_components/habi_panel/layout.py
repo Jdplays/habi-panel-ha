@@ -62,6 +62,7 @@ INSTANCE_KEYS = frozenset(
         "action_target",
         "popup",
         "popup_entity",
+        "relay",
     }
 )
 CARD_KEYS = frozenset(
@@ -74,6 +75,7 @@ CARD_KEYS = frozenset(
         "action_target",
         "popup",
         "popup_entity",
+        "relay",
     }
 )
 MAX_SCREEN_ID = 32
@@ -373,6 +375,8 @@ def _validate_card_fields(
     component: str,
     path: str,
     screen_ids: set[str],
+    *,
+    allow_relay: bool = False,
 ) -> None:
     """Validate the editor-managed card metadata."""
     present = CARD_KEYS & instance.keys()
@@ -407,6 +411,20 @@ def _validate_card_fields(
                 f"{component!r} expects {' or '.join(sorted(domains))}",
             )
 
+    relay = instance.get("relay")
+    if "relay" in instance:
+        if not allow_relay:
+            _fail(f"{path}.relay", "only valid in the screen library")
+        if component != "main_light_card":
+            _fail(f"{path}.relay", "only valid on a main_light_card")
+        if not _is_int(relay) or not 1 <= relay <= const.MAX_BUILTIN_RELAYS:
+            _fail(
+                f"{path}.relay",
+                f"expected an integer 1..{const.MAX_BUILTIN_RELAYS}",
+            )
+        if entity is not None:
+            _fail(f"{path}.relay", "cannot be combined with an entity")
+
     for key in ("title", "subtitle"):
         if key in instance:
             _card_text(instance[key], f"{path}.{key}")
@@ -418,14 +436,15 @@ def _validate_card_fields(
             f"expected one of {sorted(cards.CARD_ACTIONS)}",
         )
     if action in cards.SERVICE_ACTIONS:
-        if entity is None:
+        if entity is None and relay is None:
             _fail(f"{path}.action", f"{action!r} requires an entity")
-        domain = entity.split(".", 1)[0]
-        if domain not in cards.CONTROL_DOMAINS:
-            _fail(
-                f"{path}.action",
-                f"{action!r} cannot control a {domain} entity",
-            )
+        if entity is not None:
+            domain = entity.split(".", 1)[0]
+            if domain not in cards.CONTROL_DOMAINS:
+                _fail(
+                    f"{path}.action",
+                    f"{action!r} cannot control a {domain} entity",
+                )
 
     popup = instance.get("popup")
     popup_entity = instance.get("popup_entity")
@@ -445,7 +464,7 @@ def _validate_card_fields(
             _fail(f"{path}.popup_entity", "expected a climate entity")
 
     if action == "popup":
-        if popup not in cards.POPUP_TYPES:
+        if not isinstance(popup, str) or popup not in cards.POPUP_TYPES:
             _fail(
                 f"{path}.popup",
                 f"expected one of {sorted(cards.POPUP_TYPES)}",
@@ -476,6 +495,8 @@ def _validate_instance(
     registry: Registry,
     path: str,
     screen_ids: set[str],
+    *,
+    allow_relay: bool = False,
 ) -> None:
     if not isinstance(instance, dict):
         _fail(path, "expected an object")
@@ -520,7 +541,13 @@ def _validate_instance(
             f"{path}.size",
         )
 
-    _validate_card_fields(instance, component.name, path, screen_ids)
+    _validate_card_fields(
+        instance,
+        component.name,
+        path,
+        screen_ids,
+        allow_relay=allow_relay,
+    )
 
     bindings = instance.get("bindings", {})
     if not isinstance(bindings, dict):
@@ -551,6 +578,8 @@ def _validate_screen(
     registry: Registry,
     path: str,
     screen_ids: set[str],
+    *,
+    allow_relay: bool = False,
 ) -> None:
     if not isinstance(screen, dict):
         _fail(path, "expected an object")
@@ -577,10 +606,89 @@ def _validate_screen(
             registry,
             f"{path}.instances[{index}]",
             screen_ids,
+            allow_relay=allow_relay,
         )
 
 
-def validate_document(document: Any, registry: Registry, device_id: str) -> None:
+def _collect_screen_ids(screens: list[Any]) -> tuple[set[str], list[str]]:
+    """Validate screen ids and return the id set plus discovery order."""
+    seen_ids: set[str] = set()
+    screen_order: list[str] = []
+    for index, screen in enumerate(screens):
+        path = f"screens[{index}]"
+        if not isinstance(screen, dict):
+            _fail(path, "expected an object")
+        _check_keys(screen, SCREEN_KEYS, path)
+        screen_id = _string(screen.get("id"), f"{path}.id")
+        if len(screen_id) > MAX_SCREEN_ID:
+            _fail(f"{path}.id", f"longer than {MAX_SCREEN_ID} characters")
+        if screen_id in seen_ids:
+            _fail(f"{path}.id", f"duplicate screen id {screen_id!r}")
+        seen_ids.add(screen_id)
+        screen_order.append(screen_id)
+    return seen_ids, screen_order
+
+
+def _validate_screen_bodies(
+    screens: list[Any],
+    registry: Registry,
+    seen_ids: set[str],
+    *,
+    allow_relay: bool = False,
+) -> None:
+    """Validate every screen's chrome, instances, cards, and bindings."""
+    seen_cards: set[str] = set()
+    for index, screen in enumerate(screens):
+        path = f"screens[{index}]"
+        _validate_screen(
+            screen,
+            registry,
+            path,
+            seen_ids,
+            allow_relay=allow_relay,
+        )
+        for position, instance in enumerate(screen["instances"]):
+            card_id = instance.get("id")
+            if card_id is None:
+                continue
+            if card_id in seen_cards:
+                _fail(
+                    f"{path}.instances[{position}].id",
+                    f"duplicate card id {card_id!r}",
+                )
+            seen_cards.add(card_id)
+
+
+def validate_screens(
+    screens: Any,
+    registry: Registry,
+    *,
+    allow_relay: bool = False,
+) -> None:
+    """Validate a screen list without document-level caps.
+
+    The shared library may hold more screens than one panel document: each
+    display applies the document caps to its own reachable subset. Card ids
+    and navigation targets are still checked across the whole list.
+    """
+    if not isinstance(screens, list):
+        _fail("screens", "expected a list")
+    seen_ids, _ = _collect_screen_ids(screens)
+    _validate_screen_bodies(
+        screens,
+        registry,
+        seen_ids,
+        allow_relay=allow_relay,
+    )
+
+
+def validate_document(
+    document: Any,
+    registry: Registry,
+    device_id: str,
+    *,
+    allow_relay: bool = False,
+) -> None:
     """Raise :class:`LayoutError` unless ``document`` is valid for ``device_id``."""
     if not isinstance(document, dict):
         _fail("document", "expected an object")
@@ -609,20 +717,7 @@ def validate_document(document: Any, registry: Registry, device_id: str) -> None
     if len(encode_document(document)) > const.MAX_LAYOUT_BYTES:
         _fail("document", f"larger than {const.MAX_LAYOUT_BYTES} bytes")
 
-    seen_ids: set[str] = set()
-    screen_order: list[str] = []
-    for index, screen in enumerate(screens):
-        path = f"screens[{index}]"
-        if not isinstance(screen, dict):
-            _fail(path, "expected an object")
-        _check_keys(screen, SCREEN_KEYS, path)
-        screen_id = _string(screen.get("id"), f"{path}.id")
-        if len(screen_id) > MAX_SCREEN_ID:
-            _fail(f"{path}.id", f"longer than {MAX_SCREEN_ID} characters")
-        if screen_id in seen_ids:
-            _fail(f"{path}.id", f"duplicate screen id {screen_id!r}")
-        seen_ids.add(screen_id)
-        screen_order.append(screen_id)
+    seen_ids, screen_order = _collect_screen_ids(screens)
 
     if "chrome" in document:
         _validate_chrome(document["chrome"], "chrome", seen_ids)
@@ -636,20 +731,12 @@ def validate_document(document: Any, registry: Registry, device_id: str) -> None
                 _fail(f"display.{key}", "required when display is present")
         validate_display(display, screen_order)
 
-    seen_cards: set[str] = set()
-    for index, screen in enumerate(screens):
-        path = f"screens[{index}]"
-        _validate_screen(screen, registry, path, seen_ids)
-        for position, instance in enumerate(screen["instances"]):
-            card_id = instance.get("id")
-            if card_id is None:
-                continue
-            if card_id in seen_cards:
-                _fail(
-                    f"{path}.instances[{position}].id",
-                    f"duplicate card id {card_id!r}",
-                )
-            seen_cards.add(card_id)
+    _validate_screen_bodies(
+        screens,
+        registry,
+        seen_ids,
+        allow_relay=allow_relay,
+    )
 
 
 def encode_document(document: dict[str, Any]) -> bytes:

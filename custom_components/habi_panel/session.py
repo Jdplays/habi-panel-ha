@@ -41,6 +41,7 @@ from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     async_track_state_change_event,
@@ -491,32 +492,73 @@ class SessionManager:
         return pushed
 
     async def async_forget_layout(self, entry: ConfigEntry) -> None:
-        """Drop the stored document and display when the pairing is deleted."""
+        """Drop the stored document and unassign the panel's display.
+
+        The logical display and its local screens are kept: replacing or
+        re-pairing a panel only changes the assignment.
+        """
         async with self._layout_lock(entry.entry_id):
             await self.layout_store.async_remove(entry.entry_id)
 
-        # Keep the shared library from retaining a display for a panel that
-        # no longer exists. If the library has no screens left, remove it.
         async with self._library_lock:
-            stored = await self.library_store.async_load()
-            if not isinstance(stored, dict):
-                return
+            stored = await self._async_ensure_library_locked()
             displays = stored.get("displays")
-            if not isinstance(displays, dict) or entry.entry_id not in displays:
+            if not isinstance(displays, dict):
                 return
-            displays.pop(entry.entry_id, None)
-            screens = stored.get("screens")
-            if isinstance(screens, list) and screens:
-                stored["revision"] = int(stored.get("revision") or 0) + 1
-                await self.library_store.async_save(stored)
-                self.hass.bus.async_fire(
-                    const.EVENT_LIBRARY_UPDATED,
-                    {"revision": stored["revision"]},
-                )
-            else:
-                await self.library_store.async_remove()
+            changed = False
+            for display in displays.values():
+                if (
+                    isinstance(display, dict)
+                    and display.get("panel_entry_id") == entry.entry_id
+                ):
+                    display["panel_entry_id"] = None
+                    changed = True
+            if not changed:
+                return
+            revision = stored.get("revision")
+            if not isinstance(revision, int) or isinstance(revision, bool):
+                revision = 0
+            stored["revision"] = revision + 1
+            await self.library_store.async_save(stored)
+            self.hass.bus.async_fire(
+                const.EVENT_LIBRARY_UPDATED,
+                {"revision": stored["revision"]},
+            )
 
     # -- shared screen library -------------------------------------------
+
+    def _relay_entities(self, entry: ConfigEntry) -> list[str | None]:
+        """The panel's relay switch entity ids, in relay order.
+
+        The library stores only a relay index; assembly resolves it to the
+        assigned panel's ``switch`` entity. Missing entities stay ``None`` so
+        an assembly that uses them fails with a clear error.
+        """
+        registry = er.async_get(self.hass)
+        device_id = entry.data.get(const.CONF_DEVICE_ID)
+        entities: list[str | None] = []
+        relay_count = min(self.relay_count(entry), const.MAX_BUILTIN_RELAYS)
+        for index in range(1, relay_count + 1):
+            entity_id = None
+            if isinstance(device_id, str) and device_id:
+                entity_id = registry.async_get_entity_id(
+                    "switch",
+                    const.DOMAIN,
+                    f"{device_id}_relay_{index}",
+                )
+            entities.append(entity_id)
+        return entities
+
+    def _relay_rows(self, entry: ConfigEntry) -> list[dict[str, Any]]:
+        """Existing relay entities for the editor's built-in relay picker."""
+        return [
+            {"index": index, "entity_id": entity_id}
+            for index, entity_id in enumerate(
+                self._relay_entities(entry),
+                start=1,
+            )
+            if entity_id is not None
+        ]
 
     async def _async_panel_rows(
         self,
@@ -527,35 +569,72 @@ class SessionManager:
         displays = library_document.get("displays")
         if not isinstance(displays, dict):
             displays = {}
+        by_entry = {
+            display.get("panel_entry_id"): display
+            for display in displays.values()
+            if isinstance(display, dict)
+            and isinstance(display.get("panel_entry_id"), str)
+        }
         rows: list[dict[str, Any]] = []
         for entry in entries:
             document = await self.layout_store.async_load(entry.entry_id)
-            display = displays.get(entry.entry_id)
+            display = by_entry.get(entry.entry_id)
+            connected = self.is_connected(entry.entry_id)
             rows.append(
                 {
                     "entry_id": entry.entry_id,
                     "name": entry.title,
                     "device_id": entry.data.get(const.CONF_DEVICE_ID),
                     **self.layout_state(entry.entry_id),
+                    "online": connected,
                     "has_layout": document is not None,
                     "is_reset": await self.layout_store.async_is_reset(entry.entry_id),
+                    "assigned_display_id": (
+                        display.get("id") if isinstance(display, dict) else None
+                    ),
                     "display": (
                         copy.deepcopy(display) if isinstance(display, dict) else None
                     ),
+                    "relays": self._relay_rows(entry),
                 }
             )
         return rows
 
     async def _async_ensure_library_locked(self) -> dict[str, Any]:
-        """Return the library, migrating legacy per-panel documents once.
+        """Return the library, migrating stored v1 data once.
 
-        The caller holds :attr:`_library_lock`.
+        The caller holds :attr:`_library_lock`. A stored v1 library is
+        upgraded in place (and saved); otherwise the first read merges the
+        legacy per-panel documents into a v2 library.
         """
+        entries = list(self.hass.config_entries.async_entries(const.DOMAIN))
+        entry_names = {entry.entry_id: entry.title for entry in entries}
         stored = await self.library_store.async_load()
         if stored is not None:
+            if stored.get("schema_version") == const.LIBRARY_SCHEMA_VERSION:
+                return stored
+            if stored.get("schema_version") == 1:
+                migrated = library.migrate_v1_library(stored, entry_names)
+                known_ids = {entry.entry_id for entry in entries}
+                displays = migrated.get("displays")
+                if isinstance(displays, dict):
+                    for display in displays.values():
+                        if not isinstance(display, dict):
+                            continue
+                        panel_entry_id = display.get("panel_entry_id")
+                        if (
+                            isinstance(panel_entry_id, str)
+                            and panel_entry_id not in known_ids
+                        ):
+                            display["panel_entry_id"] = None
+                await self.library_store.async_save(migrated)
+                _LOGGER.info(
+                    "Migrated the shared screen library to schema %s",
+                    const.LIBRARY_SCHEMA_VERSION,
+                )
+                return migrated
             return stored
 
-        entries = list(self.hass.config_entries.async_entries(const.DOMAIN))
         documents: dict[str, dict[str, Any] | None] = {}
         for entry in entries:
             documents[entry.entry_id] = await self.layout_store.async_load(
@@ -564,7 +643,11 @@ class SessionManager:
         if not any(document is not None for document in documents.values()):
             return library.empty_library()
 
-        migrated = library.migrate_from_panel_documents(documents, self.registry)
+        migrated = library.migrate_from_panel_documents(
+            documents,
+            self.registry,
+            entry_names,
+        )
         await self.library_store.async_save(migrated)
         _LOGGER.info(
             "Migrated %s screens from per-panel documents into the shared library",
@@ -586,86 +669,61 @@ class SessionManager:
             "panels": await self._async_panel_rows(entries, library_document),
         }
 
-    async def async_save_library(
-        self, library_document: dict[str, Any]
+    @staticmethod
+    def _display_for_entry(
+        library_document: dict[str, Any],
+        entry_id: str,
+    ) -> tuple[str, dict[str, Any]] | None:
+        """Find the display assigned to a config entry."""
+        displays = library_document.get("displays")
+        if not isinstance(displays, dict):
+            return None
+        for display_id, display in displays.items():
+            if (
+                isinstance(display_id, str)
+                and isinstance(display, dict)
+                and display.get("panel_entry_id") == entry_id
+            ):
+                return display_id, display
+        return None
+
+    def _normalized_library(
+        self,
+        library_document: dict[str, Any],
+        entries: list[ConfigEntry],
     ) -> dict[str, Any]:
-        """Validate, store, and publish a shared library to every panel."""
-        if not isinstance(library_document, dict):
-            raise layout.LayoutError("library: expected an object")
+        """Copy the library, normalising display objects in place.
 
-        library.validate_library(library_document, self.registry)
-
-        entries = list(self.hass.config_entries.async_entries(const.DOMAIN))
+        The input shape is preserved so validation still rejects unknown
+        top-level keys and malformed display collections. Only display
+        entries that are objects are normalised; stale assignments become
+        null without dropping the display.
+        """
         known_ids = {entry.entry_id for entry in entries}
-        results: dict[str, dict[str, Any]] = {}
-
-        async with self._library_lock:
-            stored = await self.library_store.async_load()
-            previous = 0
-            if isinstance(stored, dict):
-                revision = stored.get("revision")
-                if isinstance(revision, int) and not isinstance(revision, bool):
-                    previous = revision
-            revision = previous + 1
-
-            displays = library_document.get("displays")
-            if not isinstance(displays, dict):
-                displays = {}
-            saved = {
-                "schema_version": const.LAYOUT_SCHEMA_VERSION,
-                "revision": revision,
-                "screens": copy.deepcopy(library_document.get("screens", [])),
-                "displays": {
-                    entry_id: library.normalize_display(display)
-                    for entry_id, display in displays.items()
-                    if entry_id in known_ids
-                },
-            }
-
-            # Build and validate every panel document before persisting the
-            # library, so one bad panel cannot leave the store ahead of the
-            # panels it describes.
-            documents: dict[str, dict[str, Any]] = {}
-            for entry in entries:
-                display = saved["displays"].get(entry.entry_id)
-                if not isinstance(display, dict):
+        prepared = copy.deepcopy(library_document)
+        displays = prepared.get("displays")
+        if isinstance(displays, dict):
+            for display_id, display in displays.items():
+                if not isinstance(display_id, str) or not isinstance(display, dict):
                     continue
-                document = library.assemble_document(
-                    saved,
-                    entry.entry_id,
-                    entry.data[const.CONF_DEVICE_ID],
-                    LAYOUT_REVISION_SIZE_PROBE,
-                )
-                layout.validate_document(
-                    document,
-                    self.registry,
-                    entry.data[const.CONF_DEVICE_ID],
-                )
-                documents[entry.entry_id] = document
+                clean = library.normalize_display(display, display_id)
+                panel_entry_id = clean.get("panel_entry_id")
+                if isinstance(panel_entry_id, str) and panel_entry_id not in known_ids:
+                    clean["panel_entry_id"] = None
+                displays[display_id] = clean
+        return prepared
 
-            await self.library_store.async_save(saved)
-
-            for entry in entries:
-                display = saved["displays"].get(entry.entry_id)
-                if not isinstance(display, dict):
-                    pushed = await self.async_reset_layout(entry)
-                    results[entry.entry_id] = {
-                        "pushed": pushed,
-                        "revision": await self.layout_store.async_last_revision(
-                            entry.entry_id
-                        ),
-                    }
-                    continue
-                applied, pushed = await self._async_save_document(
-                    entry, documents[entry.entry_id]
-                )
-                results[entry.entry_id] = {
-                    "pushed": pushed,
-                    "revision": applied["revision"],
-                }
-
+    async def _async_library_result(
+        self,
+        entries: list[ConfigEntry],
+        saved: dict[str, Any],
+        results: dict[str, dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Fire the update event and build the editor response envelope."""
+        revision = saved.get("revision", 0)
         self.hass.bus.async_fire(
-            const.EVENT_LIBRARY_UPDATED, {"revision": saved["revision"]}
+            const.EVENT_LIBRARY_UPDATED,
+            {"revision": revision},
         )
         return {
             "library": saved,
@@ -673,46 +731,174 @@ class SessionManager:
             "results": results,
         }
 
-    async def async_reset_library(self, entry_id: str | None = None) -> dict[str, Any]:
-        """Remove one display (or the whole library) and reset those panels."""
+    async def _async_save_library_locked(
+        self,
+        library_document: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Validate, store, and publish a library. Caller holds the lock."""
         entries = list(self.hass.config_entries.async_entries(const.DOMAIN))
+        known_ids = {entry.entry_id for entry in entries}
+        prepared = self._normalized_library(library_document, entries)
+        library.validate_library(prepared, self.registry, known_ids)
+
+        current = await self._async_ensure_library_locked()
+        previous = current.get("revision")
+        if not isinstance(previous, int) or isinstance(previous, bool):
+            previous = 0
+        saved = {
+            "schema_version": const.LIBRARY_SCHEMA_VERSION,
+            "revision": previous + 1,
+            "screens": prepared["screens"],
+            "displays": prepared["displays"],
+        }
+
+        assigned: dict[str, str] = {}
+        for display_id, display in saved["displays"].items():
+            if not isinstance(display, dict):
+                continue
+            entry_id = display.get("panel_entry_id")
+            if isinstance(entry_id, str):
+                assigned[entry_id] = display_id
+
+        # Build and validate every panel document before persisting the
+        # library, so one bad display cannot leave the store ahead of the
+        # panels it describes.
+        documents: dict[str, dict[str, Any]] = {}
+        for entry in entries:
+            display_id = assigned.get(entry.entry_id)
+            if display_id is None:
+                continue
+            device_id = entry.data[const.CONF_DEVICE_ID]
+            document = library.assemble_document(
+                saved,
+                display_id,
+                device_id,
+                LAYOUT_REVISION_SIZE_PROBE,
+                self._relay_entities(entry),
+            )
+            layout.validate_document(document, self.registry, device_id)
+            documents[entry.entry_id] = document
+
+        await self.library_store.async_save(saved)
+
+        previously_assigned = {
+            display.get("panel_entry_id")
+            for display in current.get("displays", {}).values()
+            if isinstance(display, dict)
+            and isinstance(display.get("panel_entry_id"), str)
+        }
+        results: dict[str, dict[str, Any]] = {}
+        for entry in entries:
+            display_id = assigned.get(entry.entry_id)
+            if display_id is not None:
+                applied, pushed = await self._async_save_document(
+                    entry,
+                    documents[entry.entry_id],
+                )
+                results[entry.entry_id] = {
+                    "pushed": pushed,
+                    "revision": applied["revision"],
+                }
+            elif entry.entry_id in previously_assigned:
+                # Explicitly unassigned: return the panel to its compiled UI.
+                pushed = await self.async_reset_layout(entry)
+                results[entry.entry_id] = {
+                    "pushed": pushed,
+                    "revision": await self.layout_store.async_last_revision(
+                        entry.entry_id
+                    ),
+                }
+            # A panel that was never assigned is left untouched.
+
+        return await self._async_library_result(entries, saved, results)
+
+    async def async_save_library(
+        self, library_document: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Validate, store, and publish a shared library to every panel."""
+        if not isinstance(library_document, dict):
+            raise layout.LayoutError("library: expected an object")
+
+        async with self._library_lock:
+            return await self._async_save_library_locked(library_document)
+
+    async def async_tailor_screen(
+        self,
+        display_id: str,
+        screen_id: str,
+    ) -> dict[str, Any]:
+        """Clone a global screen into a display-local copy and save."""
+        async with self._library_lock:
+            current = await self._async_ensure_library_locked()
+            updated, new_screen_id = library.tailor_screen(
+                current,
+                display_id,
+                screen_id,
+            )
+            result = await self._async_save_library_locked(updated)
+        result["screen_id"] = new_screen_id
+        return result
+
+    async def async_promote_screen(self, screen_id: str) -> dict[str, Any]:
+        """Promote a local or archived screen to global and save."""
+        async with self._library_lock:
+            current = await self._async_ensure_library_locked()
+            updated = library.promote_screen(current, screen_id)
+            return await self._async_save_library_locked(updated)
+
+    async def async_restore_screen(
+        self,
+        screen_id: str,
+        display_id: str,
+    ) -> dict[str, Any]:
+        """Restore an archived screen to a display and save."""
+        async with self._library_lock:
+            current = await self._async_ensure_library_locked()
+            updated = library.restore_screen(current, screen_id, display_id)
+            return await self._async_save_library_locked(updated)
+
+    async def async_duplicate_screen(
+        self,
+        screen_id: str,
+        scope: str = const.SCREEN_SCOPE_GLOBAL,
+        display_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Duplicate a screen as global or display-local and save."""
+        async with self._library_lock:
+            current = await self._async_ensure_library_locked()
+            updated, new_screen_id = library.duplicate_screen(
+                current,
+                screen_id,
+                scope,
+                display_id,
+            )
+            result = await self._async_save_library_locked(updated)
+        result["screen_id"] = new_screen_id
+        return result
+
+    async def async_delete_screen(self, screen_id: str) -> dict[str, Any]:
+        """Delete a screen, repair displays, and save."""
+        async with self._library_lock:
+            current = await self._async_ensure_library_locked()
+            updated = library.delete_screen(current, screen_id)
+            return await self._async_save_library_locked(updated)
+
+    async def async_reset_library(
+        self,
+        display_id: str | None = None,
+        entry_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Remove one display (or the whole library) and reset its panel.
+
+        ``display_id`` is preferred; the legacy ``entry_id`` still works and
+        resolves to the display currently assigned to that config entry.
+        """
+        entries = list(self.hass.config_entries.async_entries(const.DOMAIN))
+        by_entry = {entry.entry_id: entry for entry in entries}
         results: dict[str, dict[str, Any]] = {}
 
         async with self._library_lock:
-            if entry_id is not None:
-                current = await self._async_ensure_library_locked()
-                displays = dict(current.get("displays") or {})
-                displays.pop(entry_id, None)
-                screens = current.get("screens") or []
-                if screens:
-                    saved = {
-                        "schema_version": const.LAYOUT_SCHEMA_VERSION,
-                        "revision": int(current.get("revision") or 0) + 1,
-                        "screens": screens,
-                        "displays": displays,
-                    }
-                    await self.library_store.async_save(saved)
-                else:
-                    await self.library_store.async_remove()
-                    saved = library.empty_library()
-
-                entry = next(
-                    (
-                        candidate
-                        for candidate in entries
-                        if candidate.entry_id == entry_id
-                    ),
-                    None,
-                )
-                if entry is not None:
-                    pushed = await self.async_reset_layout(entry)
-                    results[entry_id] = {
-                        "pushed": pushed,
-                        "revision": await self.layout_store.async_last_revision(
-                            entry.entry_id
-                        ),
-                    }
-            else:
+            if display_id is None and entry_id is None:
                 await self.library_store.async_remove()
                 saved = library.empty_library()
                 for entry in entries:
@@ -723,15 +909,67 @@ class SessionManager:
                             entry.entry_id
                         ),
                     }
+                return await self._async_library_result(entries, saved, results)
 
-        self.hass.bus.async_fire(
-            const.EVENT_LIBRARY_UPDATED, {"revision": saved["revision"]}
-        )
-        return {
-            "library": saved,
-            "panels": await self._async_panel_rows(entries, saved),
-            "results": results,
-        }
+            current = await self._async_ensure_library_locked()
+            displays = current.get("displays")
+            known_displays = displays if isinstance(displays, dict) else {}
+            if (
+                display_id is not None
+                and entry_id is None
+                and display_id not in known_displays
+                and display_id in by_entry
+            ):
+                # Backwards compatibility: the old positional argument was a
+                # config entry id, not a display id.
+                entry_id = display_id
+                display_id = None
+            if display_id is None and entry_id is not None:
+                found = self._display_for_entry(current, entry_id)
+                display_id = found[0] if found is not None else None
+
+            # ``display_id`` wins: ``entry_id`` is only the legacy fallback
+            # when no display id was supplied.
+            assigned_entry_id: str | None = entry_id if display_id is None else None
+            if display_id is not None:
+                displays = current.get("displays")
+                display = (
+                    displays.get(display_id) if isinstance(displays, dict) else None
+                )
+                if not isinstance(display, dict):
+                    raise layout.LayoutError(
+                        f"library.displays.{display_id}: unknown display {display_id!r}"
+                    )
+                panel_entry_id = display.get("panel_entry_id")
+                if isinstance(panel_entry_id, str):
+                    assigned_entry_id = panel_entry_id
+                saved = library.archive_display_screens(current, display_id)
+                revision = current.get("revision")
+                if not isinstance(revision, int) or isinstance(revision, bool):
+                    revision = 0
+                saved["revision"] = revision + 1
+                screens = saved.get("screens")
+                if isinstance(screens, list) and screens:
+                    await self.library_store.async_save(saved)
+                else:
+                    await self.library_store.async_remove()
+                    saved = library.empty_library()
+            else:
+                # Legacy entry that has no display: just reset the panel.
+                saved = current
+
+            if assigned_entry_id is not None:
+                entry = by_entry.get(assigned_entry_id)
+                if entry is not None:
+                    pushed = await self.async_reset_layout(entry)
+                    results[assigned_entry_id] = {
+                        "pushed": pushed,
+                        "revision": await self.layout_store.async_last_revision(
+                            entry.entry_id
+                        ),
+                    }
+
+        return await self._async_library_result(entries, saved, results)
 
     async def _async_send_bootstrap(
         self, entry: ConfigEntry, session: PanelSession

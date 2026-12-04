@@ -452,6 +452,8 @@ def test_accepts_card_metadata() -> None:
         ({"action_target": "rooms"}, "only valid for a navigate action"),
         ({"title": "x" * (const.MAX_CARD_TEXT + 1)}, "longer than"),
         ({"id": "bad id"}, "use only letters"),
+        ({"action": "popup", "popup": []}, "expected one of"),
+        ({"action": "popup", "popup": {}}, "expected one of"),
     ],
 )
 def test_rejects_bad_card_metadata(changes: dict[str, object], message: str) -> None:
@@ -489,6 +491,47 @@ def test_rejects_service_action_on_a_sensor() -> None:
     )
     with pytest.raises(layout.LayoutError):
         layout.validate_document(document, _registry(), DEVICE_ID)
+
+
+def test_relay_is_library_only_and_allows_a_service_action() -> None:
+    document = _document()
+    document["screens"][0]["instances"][1] = _card_with(relay=1, action="toggle")
+
+    # A panel document never carries the library-only relay index.
+    with pytest.raises(layout.LayoutError, match="only valid in the screen library"):
+        layout.validate_document(document, _registry(), DEVICE_ID)
+
+    layout.validate_document(
+        document,
+        _registry(),
+        DEVICE_ID,
+        allow_relay=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"relay": 0}, "1..2"),
+        ({"relay": 3}, "1..2"),
+        ({"relay": True}, "1..2"),
+        ({"relay": "1"}, "1..2"),
+        ({"relay": None}, "1..2"),
+        ({"entity": "light.kitchen"}, "cannot be combined with an entity"),
+    ],
+)
+def test_rejects_bad_relay_cards(changes: dict[str, object], message: str) -> None:
+    document = _document()
+    instance = _card_with(relay=1, action="toggle")
+    instance.update(changes)
+    document["screens"][0]["instances"][1] = instance
+    with pytest.raises(layout.LayoutError, match=message):
+        layout.validate_document(
+            document,
+            _registry(),
+            DEVICE_ID,
+            allow_relay=True,
+        )
 
 
 def _display_document(**overrides: object) -> dict[str, object]:

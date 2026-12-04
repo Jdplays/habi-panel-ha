@@ -67,10 +67,23 @@ PANEL_WIDTH: Final = 720
 PANEL_HEIGHT: Final = 720
 LAYOUT_STORAGE_VERSION: Final = 1
 
-# The shared screen library is capped at the panel document's screen limit
-# because every panel receives every library screen.
-MAX_LIBRARY_SCREENS: Final = MAX_LAYOUT_SCREENS
+# The screen library may hold more screens than one panel document; each
+# display selects a reachable set capped at MAX_LAYOUT_SCREENS.
+MAX_LIBRARY_SCREENS: Final = 64
+LIBRARY_SCHEMA_VERSION: Final = 2
 LIBRARY_STORAGE_VERSION: Final = 1
+
+# Screen scopes in the shared library.
+SCREEN_SCOPE_GLOBAL: Final = "global"
+SCREEN_SCOPE_LOCAL: Final = "local"
+
+# Built-in relay selection: a library-only card field resolved to the
+# assigned panel's switch entity when a document is assembled.
+MAX_BUILTIN_RELAYS: Final = 2
+
+# Logical display ids are slugged, URL-safe strings; names are human text.
+MAX_DISPLAY_ID: Final = 32
+MAX_DISPLAY_NAME: Final = 48
 
 # Auto-return to the display's home screen after this many seconds of
 # inactivity. 0 disables it; the panel and editor share these bounds.
@@ -109,6 +122,11 @@ WS_TYPE_REGISTRY_GET: Final = "habi_panel/registry/get"
 WS_TYPE_LIBRARY_GET: Final = "habi_panel/library/get"
 WS_TYPE_LIBRARY_SAVE: Final = "habi_panel/library/save"
 WS_TYPE_LIBRARY_RESET: Final = "habi_panel/library/reset"
+WS_TYPE_LIBRARY_TAILOR: Final = "habi_panel/library/tailor"
+WS_TYPE_LIBRARY_PROMOTE: Final = "habi_panel/library/promote"
+WS_TYPE_LIBRARY_RESTORE: Final = "habi_panel/library/restore"
+WS_TYPE_LIBRARY_DUPLICATE: Final = "habi_panel/library/duplicate"
+WS_TYPE_LIBRARY_DELETE_SCREEN: Final = "habi_panel/library/delete_screen"
 
 # Event fired on the HA bus whenever a panel's layout status changes
 # (connect, disconnect, status report, save, reset). The editor page

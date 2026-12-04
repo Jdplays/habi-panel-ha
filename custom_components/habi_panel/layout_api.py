@@ -49,7 +49,39 @@ LIBRARY_SAVE_SCHEMA: Any = {
 
 LIBRARY_RESET_SCHEMA: Any = {
     vol.Required("type"): const.WS_TYPE_LIBRARY_RESET,
+    vol.Optional("display_id"): cv.string,
     vol.Optional("entry_id"): cv.string,
+}
+
+LIBRARY_TAILOR_SCHEMA: Any = {
+    vol.Required("type"): const.WS_TYPE_LIBRARY_TAILOR,
+    vol.Required("display_id"): cv.string,
+    vol.Required("screen_id"): cv.string,
+}
+
+LIBRARY_PROMOTE_SCHEMA: Any = {
+    vol.Required("type"): const.WS_TYPE_LIBRARY_PROMOTE,
+    vol.Required("screen_id"): cv.string,
+}
+
+LIBRARY_RESTORE_SCHEMA: Any = {
+    vol.Required("type"): const.WS_TYPE_LIBRARY_RESTORE,
+    vol.Required("screen_id"): cv.string,
+    vol.Required("display_id"): cv.string,
+}
+
+LIBRARY_DUPLICATE_SCHEMA: Any = {
+    vol.Required("type"): const.WS_TYPE_LIBRARY_DUPLICATE,
+    vol.Required("screen_id"): cv.string,
+    vol.Optional("scope"): vol.In(
+        (const.SCREEN_SCOPE_GLOBAL, const.SCREEN_SCOPE_LOCAL)
+    ),
+    vol.Optional("display_id"): cv.string,
+}
+
+LIBRARY_DELETE_SCREEN_SCHEMA: Any = {
+    vol.Required("type"): const.WS_TYPE_LIBRARY_DELETE_SCREEN,
+    vol.Required("screen_id"): cv.string,
 }
 
 
@@ -190,7 +222,126 @@ async def ws_reset_library(
 ) -> None:
     """Remove one display assignment, or clear the whole library."""
     manager: SessionManager = hass.data[const.DOMAIN]
-    result = await manager.async_reset_library(msg.get("entry_id"))
+    try:
+        result = await manager.async_reset_library(
+            display_id=msg.get("display_id"),
+            entry_id=msg.get("entry_id"),
+        )
+    except LayoutError as err:
+        connection.send_error(
+            msg["id"], websocket_api.const.ERR_INVALID_FORMAT, str(err)
+        )
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(LIBRARY_TAILOR_SCHEMA)
+@websocket_api.async_response
+async def ws_tailor_screen(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Clone a global screen into a display-local copy."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    try:
+        result = await manager.async_tailor_screen(
+            msg["display_id"],
+            msg["screen_id"],
+        )
+    except LayoutError as err:
+        connection.send_error(
+            msg["id"], websocket_api.const.ERR_INVALID_FORMAT, str(err)
+        )
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(LIBRARY_PROMOTE_SCHEMA)
+@websocket_api.async_response
+async def ws_promote_screen(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Promote a local or archived screen to global."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    try:
+        result = await manager.async_promote_screen(msg["screen_id"])
+    except LayoutError as err:
+        connection.send_error(
+            msg["id"], websocket_api.const.ERR_INVALID_FORMAT, str(err)
+        )
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(LIBRARY_RESTORE_SCHEMA)
+@websocket_api.async_response
+async def ws_restore_screen(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Restore an archived screen to a logical display."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    try:
+        result = await manager.async_restore_screen(
+            msg["screen_id"],
+            msg["display_id"],
+        )
+    except LayoutError as err:
+        connection.send_error(
+            msg["id"], websocket_api.const.ERR_INVALID_FORMAT, str(err)
+        )
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(LIBRARY_DUPLICATE_SCHEMA)
+@websocket_api.async_response
+async def ws_duplicate_screen(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Duplicate a screen as global or display-local."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    try:
+        result = await manager.async_duplicate_screen(
+            msg["screen_id"],
+            msg.get("scope", const.SCREEN_SCOPE_GLOBAL),
+            msg.get("display_id"),
+        )
+    except LayoutError as err:
+        connection.send_error(
+            msg["id"], websocket_api.const.ERR_INVALID_FORMAT, str(err)
+        )
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(LIBRARY_DELETE_SCREEN_SCHEMA)
+@websocket_api.async_response
+async def ws_delete_screen(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Delete a screen and repair affected displays."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    try:
+        result = await manager.async_delete_screen(msg["screen_id"])
+    except LayoutError as err:
+        connection.send_error(
+            msg["id"], websocket_api.const.ERR_INVALID_FORMAT, str(err)
+        )
+        return
     connection.send_result(msg["id"], result)
 
 
@@ -237,4 +388,9 @@ async def async_register_layout_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_get_library)
     websocket_api.async_register_command(hass, ws_save_library)
     websocket_api.async_register_command(hass, ws_reset_library)
+    websocket_api.async_register_command(hass, ws_tailor_screen)
+    websocket_api.async_register_command(hass, ws_promote_screen)
+    websocket_api.async_register_command(hass, ws_restore_screen)
+    websocket_api.async_register_command(hass, ws_duplicate_screen)
+    websocket_api.async_register_command(hass, ws_delete_screen)
     websocket_api.async_register_command(hass, ws_get_registry)
