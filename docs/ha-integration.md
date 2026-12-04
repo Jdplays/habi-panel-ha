@@ -2,7 +2,8 @@
 
 Status: phases 1–4 implemented, plus per-card live data for the home
 cards: relay state, layout authoring and delivery, the WYSIWYG editor,
-a shared screen library with per-panel swipe displays, header chrome with
+a shared screen library with global/local/archived screens and logical
+displays assigned to panels, header chrome with
 per-screen removal, entity-backed lights, climate, and covers with titles,
 area-aware subtitles, and tap actions, plus an in-place heating popup with a
 temperature picker. The panel footer is gone: screens are full height and
@@ -26,8 +27,8 @@ the panel document is canonical for how it is enforced on the glass.
 A custom integration that pairs with one or more panels, each with its
 own identity and a token-authenticated WebSocket session. It feeds each
 panel its layout and live state, receives its commands, and ships a
-frontend editor for composing the panel's screens from a fixed component
-library.
+frontend editor for composing the shared screens and logical displays from
+a fixed component library.
 
 It has **zero required dependencies** — no MQTT, no third-party
 packages. HA core plus this integration.
@@ -57,7 +58,7 @@ habi-ha/
     ├── switch.py          # panel-advertised relay switches (live state)
     ├── layout.py          # document codec: validation, checksum, revision,
     │                      #   registry checks
-    ├── library.py         # shared screens + per-panel display assignments
+    ├── library.py         # shared screens + logical displays/local screens
     ├── cards.py           # per-card entity/title/action metadata
     ├── layout_api.py      # admin WS commands for the editor page
     ├── registry.py        # loader for the vendored component registry
@@ -422,59 +423,79 @@ entity the overlay is a local preview and those messages are not sent.
 
 ## The shared screen library
 
-The editor authors one screen library for every paired panel, then assigns
-each panel a **display**: an ordered carousel of library screens plus one
-home screen, its return timeout, and its header chrome. HA stores the
-library in its own store (not in a panel document):
+The editor authors one screen library for every paired panel. Screens are
+content (`global`, `local`, or `archived`); a **display** is a logical
+room/role that owns a carousel, home screen, timeout, header, local screens,
+and at most one panel assignment. HA stores the library in its own store
+(not in a panel document):
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "revision": 12,
   "screens": [
-    { "id": "home", "instances": [ "…" ] },
-    { "id": "rooms", "instances": [ "…" ] }
+    { "id": "home", "scope": "global", "instances": [ "…" ] },
+    { "id": "bedroom1_alarm", "scope": "local",
+      "owner_display_id": "bedroom_1", "instances": [ "…" ] },
+    { "id": "old_kitchen_home", "scope": "local",
+      "owner_display_id": "kitchen", "archived": true,
+      "archived_from": "Kitchen", "instances": [ "…" ] }
   ],
   "displays": {
-    "<config entry id>": {
-      "order": ["home", "rooms"],
+    "living_room": {
+      "id": "living_room",
+      "name": "Living Room",
+      "panel_entry_id": "01M8PZRQFS0NN6QS9NF52P5XHX",
+      "order": ["home", "cameras"],
       "home": "home",
       "return_after": 30,
-      "header": {
-        "enabled": true,
-        "title": "Kitchen",
-        "widgets": { "title": true, "clock": true, "inside": true,
-                     "weather": true, "notifications": true,
-                     "timers": true }
-      }
+      "header": { "enabled": true, "title": "" }
     }
   }
 }
 ```
 
-- `screens` is capped at 8, the panel document's screen limit: every panel
-  receives every library screen, so a card in one screen can navigate to any
-  other library screen even when that screen is not on the panel's carousel.
-- `displays` is keyed by config entry id. `order` is a non-empty subset of
-  the library screens, `home` is one of `order`, and `return_after` is the
-  inactivity timeout in seconds (0 disables it). `header` is the per-display
-  header chrome, using the same shape as the panel document.
-- A screen can be left out of a display's `order` (design-only); it stays in
-  the library and is reachable from card `navigate` actions.
-- Saving the library assigns a new library revision, then compiles and
-  stores a fresh panel document for every assigned display. Each panel keeps
-  its own monotonic document revision. Panels without a display are reset to
-  their compiled-in UI.
-- On first read after an upgrade, HA migrates the stored per-panel documents
-  into a library: screens are merged by id (first document wins), and each
-  panel gets a display built from its old footer tab order (then any remaining
-  screens), its `display`/home when present, and its header. Legacy documents
-  without `chrome` keep their per-screen header removal, and a legacy document
-  with no pinned header keeps the header disabled.
-- The editor uses the admin WebSocket commands
-  `habi_panel/library/get`, `habi_panel/library/save`, and
-  `habi_panel/library/reset`; a save or reset fires
-  `habi_panel_library_updated`.
+- Screen ids and card ids are unique across the library. `scope` is
+  `global` or `local`; local screens name an `owner_display_id`. An archived
+  screen is a local screen retained after its display was deleted; it is
+  read-only and never a navigation target until restored or promoted.
+- The library may hold up to 64 screens. Each display's **reachable set**
+  (carousel plus the transitive closure of card `navigate` targets) is
+  capped at 8, matching the panel document limit.
+- Display ids are stable, URL-safe slugs and are the `displays` keys; each
+  display repeats its `id`. `name` is editable. `panel_entry_id` is nullable
+  and must reference a known `habi_panel` entry, unique across displays.
+  `order` is a non-empty unique list of global screens or local screens
+  owned by that display; `home` is one of `order`; `return_after` is
+  0–3600 seconds.
+- A global screen may navigate only to global screens. A local screen may
+  navigate to global screens and local screens owned by the same display.
+  Archived screens cannot be targets. Navigation may leave the carousel;
+  such screens are design-only but still reachable.
+- Saving validates the library, normalises each display, and compiles a
+  fresh panel document for every assigned display from its reachable set.
+  Each panel keeps its own monotonic document revision. Panels that were
+  assigned and are now unassigned are reset to their compiled-in UI; panels
+  that were never assigned are left untouched.
+- Built-in relay cards store `relay: 1|2` in the library. Assembly replaces
+  it with the assigned panel's switch entity; a display whose reachable set
+  uses a relay but has no panel cannot be saved.
+- On first read after an upgrade, a stored v1 library is migrated in place:
+  its entry-keyed displays become slugged logical displays with
+  `panel_entry_id`, and every existing screen becomes global. When no
+  library exists, the stored per-panel documents are merged into one:
+  screens are merged by id (first document wins), and each panel gets a
+  display from its old footer tab order (then any remaining screens), its
+  `display`/home when present, and its header. Legacy documents without
+  `chrome` keep their per-screen header removal, and a legacy document with
+  no pinned header keeps the header disabled.
+- Deleting a config entry unassigns its display and keeps the display and
+  its local screens. Deleting a display archives its local screens.
+- The admin API exposes `habi_panel/library/get`, `save`, and `reset`, plus
+  atomic `tailor`, `promote`, `restore`, `duplicate`, and `delete_screen`
+  operations. The editor loads with `get`, keeps structural edits in a
+  draft, and persists them with `save`/`reset`; a save or library mutation
+  fires `habi_panel_library_updated`.
 
 ## The layout document (canonical format)
 
@@ -583,6 +604,10 @@ apply and is authoritative):
   `toggle`, `turn_on`, `turn_off`, `navigate`, or `popup`; service
   actions require a controllable entity, and `navigate` requires an
   existing screen id in `action_target` (including a design-only screen).
+  A library card may instead set `relay` (`1` or `2`) on a
+  `main_light_card`. It cannot coexist with `entity`, allows a service
+  action without one, and is replaced with the assigned panel's relay
+  switch entity during assembly; it never appears in a panel document.
   `popup` is `heating` and requires `action: "popup"` on a
   `heating_card`; the popup needs a `climate` control entity, which is
   `popup_entity` when the card itself shows a `sensor`, or the card's
@@ -769,8 +794,8 @@ registry and XML, so the contract and the editor UI do not change.
 
 ## The WYSIWYG editor
 
-A drag-and-drop editor for the panel's 720×720 screens, a frontend page
-of the integration ("Panel layout").
+A drag-and-drop editor for the shared library's 720×720 screens, a
+frontend page of the integration ("Panel layout").
 
 The boundary with the LVGL Pro editor:
 
@@ -782,42 +807,71 @@ The boundary with the LVGL Pro editor:
 
 UX:
 
-- A 720×720 canvas (zoomable) with a screen selector for the shared
-  library's screens.
+- Two top-level workspaces, **Screens** and **Displays**. Screens are
+  content; displays are composition; panels are hardware.
+- **Screens workspace.** The shared library with All, Global, Local,
+  Archived, and Unused filter chips. Screen cards show their id, scope
+  badge, card count, and either “used by N displays” (global), their owner
+  display (local), or archived provenance (“Archived from Kitchen”).
+  New screens are global. Duplicate and Delete are available from the
+  card. Archived screens are read-only and open with Restore to a chosen
+  display, Promote to global, Duplicate, and Delete.
+- **Displays workspace.** A left rail lists logical displays with their
+  assigned panel, online/offline state, and an Unassigned badge. The
+  detail view edits the display name, panel assignment, home screen,
+  return timeout, and header chrome. The carousel can add only global
+  screens and that display's own local screens; archived screens are
+  excluded from pickers. Rows can be reordered up/down, set as home, or
+  removed. A global row offers **Tailor**, which creates a display-local
+  copy, replaces it in that carousel, and remaps same-display navigation
+  references. Assigning a panel already owned by another display asks for
+  confirmation before moving the soft link.
+- Opening a screen opens the existing 720×720 canvas. The breadcrumb is
+  `Screens / Living Room / Home` when opened from a display, and
+  `Screens / Home` from the library. A local screen opened from the
+  Screens workspace still previews with its owner display's header.
+  Global screens in a display context show a Tailor button and their
+  usage list; local screens show “Local to …”. Archived screens are
+  read-only until restored or promoted.
 - Palette on the left: the `placeable && !pinned` components from the
-  panel's registry, at their default sizes. The header and the selected
-  panel's display are a separate **Chrome & display** card, not palette
-  components: the header can be enabled or disabled and selected on the
-  canvas; the display opens the carousel editor.
-- Screens are shared by every panel. A panel picker at the top chooses
-  which display (and therefore which header) is being edited without
-  reloading the screen library. Each display has its own ordered carousel,
-  home screen, return timeout, and header chrome.
+  panel's registry, at their default sizes. The header is shared chrome
+  for the current display, not a palette component; it can be enabled or
+  disabled and selected on the canvas. Header controls are disabled when
+  no display context is open.
 - Select, drag, and resize instances; snap to an 8 px grid and to screen
   edges; overlaps flagged. The header renders as a selectable band at the
   top; there is no bottom band, so content can use the full height.
+  Zoom and grid controls live in the toolbar; arrow keys nudge and Delete
+  removes the selected instance.
 - Selecting an instance shows its **Card content**: a searchable entity
   picker limited to the component's domains (heating cards narrow sensors
   to temperature sensors), title, subtitle mode (auto room / hidden /
-  custom), and a tap action. A heating card may use **Open heating
-  controls**, which opens the temperature overlay instead of navigating;
-  its **Control entity** picker chooses the climate thermostat while the
-  card itself can keep showing a room sensor. Leaving either entity blank
-  is allowed as a preview: the card shows “Unavailable” and the overlay
-  still opens with demo values. Auto room subtitles hide when the entity
-  is in the panel device's own area. The panel below it shows one binding
-  row per declared slot for unmapped cards; the subject list is finite
-  because the data model is fixed.
-- Selecting the header edits its title override, which widgets show
-  (clock, indoor/outside values, weather, notifications, timers), and the
-  weather/indoor/outdoor entity pickers for live data. The demo-service
-  URLs live in the integration's Configure/options dialog, not the layout.
-- Selecting the display edits its carousel order (add, remove, reorder),
-  its home screen, and its return timeout (default 30 seconds; 0 disables
-  auto-return). Screens left off the carousel stay in the library and are
-  reachable through card `navigate` actions. The Screen inspector can
-  remove the header from the current screen without changing other
-  screens.
+  custom), and a tap action. Light cards also choose a **Control source**:
+  **Home Assistant entity** or **Built-in relay**, followed by a Relay 1/2
+  picker. Choosing a relay clears the entity; choosing an entity clears
+  the relay. The inspector shows the resolved relay switch entity from the
+  assigned panel and warns when the display has no panel. A heating card
+  may use **Open heating controls**, which opens the temperature overlay
+  instead of navigating; its **Control entity** picker chooses the climate
+  thermostat while the card itself can keep showing a room sensor.
+  Leaving either entity blank is allowed as a preview: the card shows
+  “Unavailable” and the overlay still opens with demo values. Auto room
+  subtitles hide when the entity is in the panel device's own area. The
+  panel below it shows one binding row per declared slot for unmapped
+  cards; the subject list is finite because the data model is fixed.
+- Navigate targets follow screen scope: a global screen offers only other
+  global screens; a local screen offers global screens plus local screens
+  of the same display. Archived screens are never offered.
+- Selecting the header edits the current display's title override, which
+  widgets show (clock, indoor/outside values, weather, notifications,
+  timers), and the weather/indoor/outdoor entity pickers for live data.
+  The demo-service URLs live in the integration's Configure/options
+  dialog, not the layout. The Screen inspector can remove the header from
+  the current screen without changing other screens.
+- The Displays detail view and footer show the assigned panel's
+  online/offline state and applied document revision, refreshed by the
+  `habi_panel_layout_updated` subscription without reloading the library
+  draft.
 - **Live preview:** the canvas renders the *actual* LVGL components via
   the project's exported `lved-runtime` WASM build, so the preview is the
   real thing, including fonts and bindings. The fallback is a plain web
@@ -826,10 +880,11 @@ UX:
   library revision, compile a fresh panel document for every assigned
   display, and send each one in a checksum envelope to its open panel
   session (a panel that reconnects later receives it in its bootstrap).
-  Panels without a display are reset to their compiled-in UI. The page
-  shows the selected panel’s applied revision (from its `status`) and the
-  publish result for every panel; a rejected document is visibly stuck
-  at the old revision.
+  A panel that was assigned and is now unassigned is reset to its
+  compiled-in UI; a panel that was never assigned is left untouched. The
+  page shows each panel's applied revision and the publish result
+  (pushed, stored offline/firmware mismatch, or reset); a rejected
+  document is visibly stuck at the old revision.
 
 ### Editor implementation (phase 4)
 
@@ -842,12 +897,18 @@ committed so HACS installs work without a Node toolchain.
 It talks only to admin WebSocket commands:
 
 - `habi_panel/library/get` returns the shared screen library and one row
-  per paired panel, including its display assignment and live state.
-- `habi_panel/library/save` validates the library, compiles and pushes a
-  document to every assigned display, resets unassigned panels, and
-  returns the saved library, panel rows, and per-panel push results.
-- `habi_panel/library/reset` removes one display (with an `entry_id`) or
-  clears the whole library and resets the affected panels.
+  per paired panel, including `online`, `assigned_display_id`, the full
+  `display`, and its existing relay `switch` entities.
+- `habi_panel/library/save` validates the library, normalises displays (a
+  stale `panel_entry_id` becomes null), compiles and pushes a document to
+  every assigned display, resets only panels that were previously assigned,
+  and returns the saved library, panel rows, and per-panel push results.
+- `habi_panel/library/reset` removes one display (preferred `display_id`,
+  legacy `entry_id`), archives its local screens, and resets its assigned
+  panel; no argument clears the whole library and resets all panels.
+- `habi_panel/library/tailor`, `promote`, `restore`, `duplicate`, and
+  `delete_screen` apply one screen operation and return the normal save
+  result (plus `screen_id` when a new screen is created).
 - `habi_panel/layout/panels` lists paired panels with the same live state
   as `layout/get`, plus `has_layout` / `is_reset` for the empty state.
 - `habi_panel/registry/get` returns the vendored registry (components,
@@ -858,21 +919,31 @@ It talks only to admin WebSocket commands:
 
 `EVENT_LAYOUT_UPDATED` (`habi_panel_layout_updated`) is fired on connect,
 disconnect, status, save, and reset. `EVENT_LIBRARY_UPDATED`
-(`habi_panel_library_updated`) is fired when the shared library is saved
-or reset. The page subscribes to both to keep the applied-revision
-indicator and the shared screens current without polling.
+(`habi_panel_library_updated`) is fired when the shared library is saved,
+reset, or otherwise mutated. The page subscribes to both to keep the
+applied-revision indicator and the shared screens current without polling.
+
+The Screens and Displays workspaces are the editor's navigation roots.
+Screens exposes the library filters, scope/usage badges, and the archived
+read-only actions (restore, promote, duplicate, delete). Displays owns the
+display rail, panel assignment, carousel order/home, return timeout, and
+header chrome, and offers Tailor on global carousel rows. Opening a screen
+shows the canvas with a `Screens / Display / Screen` breadcrumb and keeps
+the selected display's header in preview.
 
 The canvas snaps to an 8 px grid, clamps moved/resized cards to the full
 height below the visible header, and flags overlaps without blocking
 publish (the panel checks bounds, not overlap). The header is edited as
-shared chrome for the selected display, not a palette component: the
-Chrome & display card enables it, the canvas band selects it, and the
-inspector edits its title, widgets, and live-data entities. The display
-inspector edits the carousel order, home screen, and return timeout.
-Screen settings can remove the header on one screen. The instance
-inspector edits x/y/w/h and one dropdown per declared slot, filtered to
-subjects of the matching type. Duplicate (instance or screen), delete,
-keyboard nudge, the home-card preset, and reset-to-default are included.
+shared chrome for the current display, not a palette component: the
+Palette card enables it, the canvas band selects it, and the inspector
+edits its title, widgets, and live-data entities. Header editing is
+disabled outside a display context. Screen settings can remove the header
+on one screen. The instance inspector edits x/y/w/h and one dropdown per
+declared slot, filtered to subjects of the matching type; light cards
+expose the HA-entity vs built-in-relay control source and Relay 1/2
+picker. Duplicate (instance or screen), delete, keyboard nudge, the
+home-card preset, and reset-to-default are included. Archived screens
+open read-only.
 
 Preview rendering: this phase ships the fallback web renderer described
 above — the canvas draws cards from registry metadata and shows their
@@ -922,12 +993,13 @@ contract.
    screen; promoting the remaining screens is follow-on work.
 4. **Editor:** canvas MVP (move/resize/publish) → bindings → polish
    (duplicates, presets, reset-to-default). — *Done:* the admin panel,
-   canvas with snapping/overlap flags, palette, a shared screen library
-   with per-panel swipe displays (order, home, return timeout), header
-   chrome with per-screen removal, binding inspector, publish/reset with
-   per-panel revision tracking, duplicate/delete and the home-card preset.
-   The LVGL WASM live preview is the remaining follow-up; the web renderer
-   is in place.
+   canvas with snapping/overlap flags, palette, Screens and Displays
+   workspaces, global/local/archived screens, Tailor and archive/restore/
+   promote actions, logical displays assigned to panels (order, home,
+   return timeout), header chrome with per-screen removal, built-in relay
+   selection, binding inspector, publish/reset with per-panel revision
+   tracking, duplicate/delete and the home-card preset. The LVGL WASM live
+   preview is the remaining follow-up; the web renderer is in place.
 
 **Later — media:** camera selection and encoding settings, frame push
 over the session's `media` envelope.

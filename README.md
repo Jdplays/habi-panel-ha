@@ -3,7 +3,8 @@
 The Home Assistant side of the Habi panel: a custom integration that
 pairs Waveshare ESP32-P4 touch panels over a per-panel
 token-authenticated WebSocket session, and the WYSIWYG editor for
-composing each panel's screens from a fixed component library.
+composing a shared screen library and logical display compositions from a
+fixed component library.
 
 - Design: [`docs/ha-integration.md`](docs/ha-integration.md)
 - The panel firmware (sibling repo `habi-panel`) holds the other half of
@@ -24,30 +25,63 @@ operations in Home Assistant are sent to the panel. The panel keeps
 working if Home Assistant is offline, and returns to its local relay
 page when a session is absent.
 
-The editor authors one shared screen library for every paired panel,
-then assigns each panel a **display**: an ordered swipe carousel, a home
-screen, a return timeout, and its header chrome. The integration compiles
-a per-panel layout document from the library, validates it against the
-firmware's pinned component registry, and delivers it on connect. The
-legacy per-panel services (`habi_panel.save_layout`, `get_layout`,
-`reset_layout`) and matching admin WebSocket commands remain available;
-the editor uses the `habi_panel/library/get|save|reset` commands.
+The editor authors one shared screen library. **Screens** are content:
+**global** screens are reusable by any display, **local** screens belong
+to exactly one logical **display**, and **archived** screens are local
+screens retained after their display is deleted. A display is a logical
+room/role (for example “Living Room”) that owns an ordered swipe carousel,
+a home screen, a return timeout, header chrome, and its local screens.
+A physical panel is hardware and is softly assigned to at most one
+display; replacing or re-pairing a panel does not move or lose the
+display's local screens. A display can be composed without a panel and
+published later. Panels can be reassigned explicitly (with confirmation)
+and show online/offline plus their applied layout revision.
+
+The integration compiles a per-panel layout document from each display's
+reachable screens, validates it against the firmware's pinned component
+registry, and delivers it on connect. The legacy per-panel services
+(`habi_panel.save_layout`, `get_layout`, `reset_layout`) and matching
+admin WebSocket commands remain available; the editor uses the
+`habi_panel/library/*` commands, including tailor, promote, restore,
+duplicate, and delete-screen operations.
 
 The WYSIWYG editor is available at **Panel layout** in the sidebar
-(admin-only). It composes the shared screens on a 720×720 canvas: drag,
-resize, snap, and flag overlaps; pick components from the palette;
-configure each card's entity, title, area-aware subtitle, and tap action;
-manage screens; and publish. The header lives in its own Chrome section;
-the display editor chooses the carousel order, home screen, and return
-timeout. Screens left off a display stay in the library for card
-navigation. The panel footer is gone: screens use the full height and
-swipe between carousel screens, sliding back to home after inactivity.
-A padlock in the header (shown on non-home screens) holds the current screen
-until it is pressed again or the panel returns home.
-The editor shows the selected panel’s applied revision, supports
-reset-to-default, duplicates, and a home-card preset. It uses a
-registry-driven web preview today; the real LVGL WASM preview is a
-follow-up.
+(admin-only). It has two workspaces:
+
+- **Screens** lists the library with All/Global/Local/Archived/Unused
+  filters. Cards show scope, usage (“used by N displays”), local owner,
+  or archived provenance. New screens are global. Duplicate and delete
+  are available, and archived screens open read-only with Restore to a
+  display, Promote to global, Duplicate, and Delete actions.
+- **Displays** lists logical displays with their assigned panel,
+  online/offline state, and an unassigned badge. The detail view edits the
+  display name, panel assignment, home screen, return timeout, and header
+  chrome, and composes the carousel from global screens plus that
+  display's own local screens only. Archived screens never appear in the
+  picker. A global screen can be **Tailored** into a display-local copy,
+  which replaces it in that display's carousel and remaps same-display
+  navigation.
+
+Opening a screen reuses the 720×720 WYSIWYG canvas: drag, resize, snap,
+and flag overlaps; pick components from the palette; configure each
+card's entity, title, area-aware subtitle, and tap action; and publish.
+The breadcrumb keeps the display context (Screens / Living Room / Home),
+and a global screen opened from a display offers Tailor. Screens left off
+a display stay in the library for card navigation, subject to the
+global/local navigation rules.
+
+Light cards choose a **control source**: a Home Assistant entity or the
+panel's built-in Relay 1/2. A relay card stores only the relay index; HA
+resolves it to the assigned panel's relay switch entity when compiling
+the panel document. The editor shows the resolved entity label and warns
+when the display has no panel, where publishing would block. The panel
+footer is gone: screens use the full height and swipe between carousel
+screens, sliding back to home after inactivity. A padlock in the header
+(shown on non-home screens) holds the current screen until it is pressed
+again or the panel returns home. The editor shows the selected panel's
+applied revision, supports reset-to-default, duplicates, and a home-card
+preset. It uses a registry-driven web preview today; the real LVGL WASM
+preview is a follow-up.
 
 The header now receives Home Assistant's local date/time, weather
 condition, and indoor/outdoor temperatures; the editor can pin the

@@ -1,6 +1,7 @@
 # Screen library and logical displays
 
-Status: **design proposal — not implemented**
+Status: **implemented** in the HA integration and editor. The firmware
+bounce-background item remains in the sibling `habi-panel` firmware repo.
 
 This document describes the next evolution of the Habi Panel editor and
 HA-side layout storage. It replaces the current model where a display is
