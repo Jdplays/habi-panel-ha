@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "registry_version": "1.0.0",
+  "registry_version": "1.1.0",
   "components": [
     {
       "name": "blind_controls",
@@ -163,6 +163,26 @@
       "max_size": [
         672,
         244
+      ]
+    },
+    {
+      "name": "media_card",
+      "factory": "media_card_create",
+      "placeable": true,
+      "pinned": false,
+      "icon": "mdi:music",
+      "bindings": [],
+      "default_size": [
+        672,
+        244
+      ],
+      "min_size": [
+        320,
+        160
+      ],
+      "max_size": [
+        672,
+        560
       ]
     },
     {

@@ -70,8 +70,27 @@ LAYOUT_STORAGE_VERSION: Final = 1
 # The screen library may hold more screens than one panel document; each
 # display selects a reachable set capped at MAX_LAYOUT_SCREENS.
 MAX_LIBRARY_SCREENS: Final = 64
-LIBRARY_SCHEMA_VERSION: Final = 2
+LIBRARY_SCHEMA_VERSION: Final = 3
 LIBRARY_STORAGE_VERSION: Final = 1
+
+# Dynamic screen modes and rules (library schema 3). These are authored in
+# the shared library and evaluated by Home Assistant; they never travel to
+# the panel inside the layout document. A mode is a named set of overrides
+# for one screen's cards; a rule selects a mode from a trigger.
+MAX_SCREEN_MODES: Final = 8
+MAX_SCREEN_RULES: Final = 32
+MAX_MODE_ID: Final = 24
+MAX_RULE_ID: Final = 32
+MIN_MODE_TRANSITION_MS: Final = 100
+MAX_MODE_TRANSITION_MS: Final = 2000
+DEFAULT_MODE_TRANSITION_MS: Final = 400
+MAX_RULE_PRIORITY: Final = 100
+MAX_RULE_HOLD: Final = 86400
+MAX_RULE_FOR: Final = 3600
+MAX_TRIGGER_STATES: Final = 8
+MAX_RULE_DISPLAYS: Final = 32
+MAX_EVENT_TYPE: Final = 64
+WEEKDAYS: Final = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 # Screen scopes in the shared library.
 SCREEN_SCOPE_GLOBAL: Final = "global"
@@ -127,6 +146,8 @@ WS_TYPE_LIBRARY_PROMOTE: Final = "habi_panel/library/promote"
 WS_TYPE_LIBRARY_RESTORE: Final = "habi_panel/library/restore"
 WS_TYPE_LIBRARY_DUPLICATE: Final = "habi_panel/library/duplicate"
 WS_TYPE_LIBRARY_DELETE_SCREEN: Final = "habi_panel/library/delete_screen"
+WS_TYPE_DYNAMICS_GET: Final = "habi_panel/dynamics/get"
+WS_TYPE_DYNAMICS_TEST: Final = "habi_panel/dynamics/test"
 
 # Event fired on the HA bus whenever a panel's layout status changes
 # (connect, disconnect, status report, save, reset). The editor page
@@ -169,6 +190,8 @@ TYPE_NOTIFICATION_ACTION: Final = "habi_panel/notification_action"  # panel -> H
 TYPE_TIMER_ACTION: Final = "habi_panel/timer_action"  # panel -> HA
 TYPE_ACTION: Final = "habi_panel/action"  # panel -> HA simple action
 TYPE_RELAY_STATE: Final = "habi_panel/relay_state"  # panel -> HA report
+TYPE_PRESENTATION: Final = "habi_panel/presentation"  # HA -> panel modes
+TYPE_DISMISS: Final = "habi_panel/dismiss"  # panel -> HA dismiss a rule
 TYPE_MEDIA: Final = "habi_panel/media"  # later
 
 # ---------------------------------------------------------------------------

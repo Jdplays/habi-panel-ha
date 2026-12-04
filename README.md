@@ -41,9 +41,11 @@ The integration compiles a per-panel layout document from each display's
 reachable screens, validates it against the firmware's pinned component
 registry, and delivers it on connect. The legacy per-panel services
 (`habi_panel.save_layout`, `get_layout`, `reset_layout`) and matching
-admin WebSocket commands remain available; the editor uses the
-`habi_panel/library/*` commands, including tailor, promote, restore,
-duplicate, and delete-screen operations.
+admin WebSocket commands remain available. The editor reads and saves the
+library through `habi_panel/library/get|save|reset` and applies screen
+operations to its draft before publishing; `library/tailor`, `promote`,
+`restore`, `duplicate`, and `delete_screen` provide the same operations as
+single atomic API calls.
 
 The WYSIWYG editor is available at **Panel layout** in the sidebar
 (admin-only). It has two workspaces:

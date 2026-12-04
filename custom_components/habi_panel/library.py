@@ -1,4 +1,4 @@
-"""The shared screen library (schema v2).
+"""The shared screen library (schema v3).
 
 The integration stores one library document: content screens, logical
 displays, and a panel assignment per display. The library is the editor's
@@ -7,13 +7,18 @@ the display's reachable screens.
 
 Storage shape (``Store(hass, 1, "habi_panel.library")``)::
 
-    {"library": {"schema_version": 2, "revision": 12,
+    {"library": {"schema_version": 3, "revision": 12,
                  "screens": [...], "displays": {...}}}
 
 Screens are **global** (reusable by every display), **local** (owned by one
 logical display), or **archived** (a local screen retained after its display
 was deleted). A display is a stable, URL-safe id with an ordered carousel,
 home screen, timeout, header, and an optional ``panel_entry_id``.
+
+Screens may also carry library-only ``modes`` (named rect overrides for a
+screen's cards) and ``rules`` (triggers that select a mode). Home Assistant
+evaluates the rules and pushes a presentation to the panel; neither key is
+part of the panel-facing document.
 
 The panel-facing document is unchanged: :func:`assemble_document` selects
 the display's reachable set, resolves library-only built-in relays, and
@@ -24,6 +29,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
@@ -31,7 +37,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from . import const, layout
+from . import cards, const, layout
 from .registry import Registry
 
 _LOGGER = logging.getLogger(__name__)
@@ -46,6 +52,8 @@ SCREEN_KEYS = frozenset(
         "archived_from",
         "instances",
         "chrome",
+        "modes",
+        "rules",
     }
 )
 DISPLAY_KEYS = frozenset(
@@ -61,13 +69,45 @@ DISPLAY_KEYS = frozenset(
 )
 LIBRARY_SCHEMA_VERSION = const.LIBRARY_SCHEMA_VERSION
 LIBRARY_ONLY_SCREEN_KEYS = frozenset(
-    {"scope", "owner_display_id", "archived", "archived_from"}
+    {
+        "scope",
+        "owner_display_id",
+        "archived",
+        "archived_from",
+        "modes",
+        "rules",
+    }
 )
 SCOPES = frozenset({const.SCREEN_SCOPE_GLOBAL, const.SCREEN_SCOPE_LOCAL})
 _DEVICE_SENTINEL = "library"
 _SLUG_STRIP = re.compile(r"[^a-z0-9]+")
 DISPLAY_ID = re.compile(r"^[a-z0-9_]+$")
+DYNAMIC_ID = re.compile(r"^[a-z][a-z0-9_]*$")
+TIME_OF_DAY = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 MAX_SCREEN_ID = layout.MAX_SCREEN_ID
+
+MODE_KEYS = frozenset({"transition_ms", "cards"})
+MODE_CARD_KEYS = frozenset({"x", "y", "w", "h", "visible"})
+RULE_KEYS = frozenset(
+    {
+        "id",
+        "mode",
+        "when",
+        "priority",
+        "hold",
+        "navigate",
+        "dismissible",
+        "displays",
+    }
+)
+TRIGGER_KEYS = {
+    "state": frozenset({"type", "entity", "to", "from", "for"}),
+    "numeric": frozenset({"type", "entity", "above", "below", "for"}),
+    "time": frozenset({"type", "at", "days"}),
+    "event": frozenset({"type", "event"}),
+    "manual": frozenset({"type"}),
+}
+RESERVED_MODE_IDS = frozenset({"default"})
 
 
 def _fail(path: str, message: str) -> None:
@@ -81,6 +121,24 @@ def _is_int(value: Any) -> bool:
 def _int(value: Any, path: str) -> int:
     if not _is_int(value):
         _fail(path, "expected an integer")
+    return value
+
+
+def _number(value: Any, path: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        _fail(path, "expected a number")
+    try:
+        number = float(value)
+    except OverflowError, ValueError:
+        _fail(path, "expected a finite number")
+    if not math.isfinite(number):
+        _fail(path, "expected a finite number")
+    return number
+
+
+def _boolean(value: Any, path: str) -> bool:
+    if not isinstance(value, bool):
+        _fail(path, "expected a boolean")
     return value
 
 
@@ -259,6 +317,25 @@ def _reachable_screen_ids(
     return reachable
 
 
+def display_screens(
+    document: Mapping[str, Any],
+    display_id: str,
+) -> dict[str, dict[str, Any]]:
+    """The reachable screen objects for one display, excluding archived ones."""
+    displays = document.get("displays")
+    if not isinstance(displays, dict):
+        return {}
+    display = displays.get(display_id)
+    if not isinstance(display, dict):
+        return {}
+    screen_map = _screen_map(document)
+    return {
+        screen_id: screen_map[screen_id]
+        for screen_id in _reachable_screen_ids(screen_map, display, display_id)
+        if not _screen_archived(screen_map[screen_id])
+    }
+
+
 def _validate_nav_targets(
     screen: Mapping[str, Any],
     screen_map: Mapping[str, dict[str, Any]],
@@ -296,6 +373,392 @@ def _validate_nav_targets(
             )
 
 
+def _dynamic_id(value: Any, path: str, limit: int) -> str:
+    value = _string(value, path)
+    if len(value) > limit:
+        _fail(path, f"longer than {limit} characters")
+    if not DYNAMIC_ID.match(value):
+        _fail(path, "use lowercase letters, digits or '_', starting with a letter")
+    return value
+
+
+def _entity_id(value: Any, path: str) -> str:
+    entity = _string(value, path)
+    if len(entity) > const.MAX_ENTITY_ID:
+        _fail(path, f"longer than {const.MAX_ENTITY_ID} characters")
+    if not cards.ENTITY_ID.match(entity):
+        _fail(path, "expected a Home Assistant entity id")
+    return entity
+
+
+def _mode_card_map(screen: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    instances = screen.get("instances")
+    if not isinstance(instances, list):
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    for instance in instances:
+        if not isinstance(instance, dict):
+            continue
+        card_id = instance.get("id")
+        if isinstance(card_id, str) and card_id:
+            result[card_id] = instance
+    return result
+
+
+def _validate_mode_card(
+    card_map: Mapping[str, dict[str, Any]],
+    card_id: Any,
+    override: Any,
+    registry: Registry,
+    path: str,
+) -> None:
+    """One mode card override: merged with the card's base rect."""
+    card_id = _string(card_id, path)
+    if not isinstance(override, dict):
+        _fail(path, "expected an object")
+    _check_keys(override, MODE_CARD_KEYS, path)
+    if not override:
+        _fail(path, "expected at least one override")
+
+    base = card_map.get(card_id)
+    if base is None:
+        _fail(path, f"unknown card {card_id!r} on this screen")
+    if base.get("pinned") is True:
+        _fail(path, "a mode cannot target a pinned card")
+
+    component_name = base.get("component")
+    component = (
+        registry.component(component_name) if isinstance(component_name, str) else None
+    )
+    if component is None or not component.placeable:
+        _fail(path, f"{component_name!r} is not a placeable card")
+
+    x = _int(override.get("x", base.get("x")), f"{path}.x")
+    y = _int(override.get("y", base.get("y")), f"{path}.y")
+    width = _int(override.get("w", base.get("w")), f"{path}.w")
+    height = _int(override.get("h", base.get("h")), f"{path}.h")
+    if "visible" in override:
+        _boolean(override["visible"], f"{path}.visible")
+
+    if not 0 <= x < const.PANEL_WIDTH:
+        _fail(f"{path}.x", f"outside 0..{const.PANEL_WIDTH - 1}")
+    if not 0 <= y < const.PANEL_HEIGHT:
+        _fail(f"{path}.y", f"outside 0..{const.PANEL_HEIGHT - 1}")
+    if width <= 0 or x + width > const.PANEL_WIDTH:
+        _fail(f"{path}.w", "does not fit on the screen")
+    if height <= 0 or y + height > const.PANEL_HEIGHT:
+        _fail(f"{path}.h", "does not fit on the screen")
+
+    low, high = component.min_size, component.max_size
+    if low is None or high is None:
+        # A placeable component without a declared range can still be sized
+        # anywhere that fits the panel.
+        low = (1, 1)
+        high = (const.PANEL_WIDTH, const.PANEL_HEIGHT)
+    if not (low[0] <= width <= high[0] and low[1] <= height <= high[1]):
+        _fail(
+            f"{path}.size",
+            f"{component_name} size {width}x{height} is outside "
+            f"{low[0]}x{low[1]}..{high[0]}x{high[1]}",
+        )
+
+
+def _validate_modes(
+    screen: Mapping[str, Any],
+    registry: Registry,
+    path: str,
+) -> None:
+    """Optional per-screen modes: named rect/visibility overrides."""
+    modes = screen.get("modes")
+    if modes is None:
+        return
+    if not isinstance(modes, dict):
+        _fail(f"{path}.modes", "expected an object")
+    if not modes:
+        _fail(f"{path}.modes", "expected at least one mode")
+    if len(modes) > const.MAX_SCREEN_MODES:
+        _fail(
+            f"{path}.modes",
+            f"more than {const.MAX_SCREEN_MODES} modes",
+        )
+
+    card_map = _mode_card_map(screen)
+    for mode_id, mode in modes.items():
+        mode_path = f"{path}.modes.{mode_id}"
+        _dynamic_id(mode_id, mode_path, const.MAX_MODE_ID)
+        if mode_id in RESERVED_MODE_IDS:
+            _fail(mode_path, "reserved mode id")
+        if not isinstance(mode, dict):
+            _fail(mode_path, "expected an object")
+        _check_keys(mode, MODE_KEYS, mode_path)
+
+        transition = mode.get("transition_ms")
+        if transition is not None:
+            transition = _int(transition, f"{mode_path}.transition_ms")
+            if not (
+                const.MIN_MODE_TRANSITION_MS
+                <= transition
+                <= const.MAX_MODE_TRANSITION_MS
+            ):
+                _fail(
+                    f"{mode_path}.transition_ms",
+                    f"outside {const.MIN_MODE_TRANSITION_MS}.."
+                    f"{const.MAX_MODE_TRANSITION_MS}",
+                )
+
+        overrides = mode.get("cards")
+        if not isinstance(overrides, dict) or not overrides:
+            _fail(f"{mode_path}.cards", "expected a non-empty object")
+        for card_id, override in overrides.items():
+            _validate_mode_card(
+                card_map,
+                card_id,
+                override,
+                registry,
+                f"{mode_path}.cards.{card_id}",
+            )
+
+
+def _validate_trigger(
+    when: Any,
+    path: str,
+) -> None:
+    """Validate one rule trigger and its per-type fields."""
+    if not isinstance(when, dict):
+        _fail(path, "expected an object")
+    trigger_type = when.get("type")
+    if not isinstance(trigger_type, str) or trigger_type not in TRIGGER_KEYS:
+        _fail(
+            f"{path}.type",
+            f"expected one of {sorted(TRIGGER_KEYS)}",
+        )
+    _check_keys(when, TRIGGER_KEYS[trigger_type], path)
+
+    if trigger_type == "manual":
+        return
+
+    if trigger_type == "time":
+        at = _string(when.get("at"), f"{path}.at")
+        if not TIME_OF_DAY.match(at):
+            _fail(f"{path}.at", "expected a 24-hour time such as 07:30")
+        days = when.get("days")
+        if days is not None:
+            if not isinstance(days, list) or not days:
+                _fail(f"{path}.days", "expected a non-empty list")
+            seen: set[str] = set()
+            for index, day in enumerate(days):
+                day_path = f"{path}.days[{index}]"
+                day = _string(day, day_path)
+                if day not in const.WEEKDAYS:
+                    _fail(day_path, f"expected one of {list(const.WEEKDAYS)}")
+                if day in seen:
+                    _fail(day_path, f"duplicate day {day!r}")
+                seen.add(day)
+        return
+
+    if trigger_type == "event":
+        event = _string(when.get("event"), f"{path}.event")
+        if len(event) > const.MAX_EVENT_TYPE:
+            _fail(
+                f"{path}.event",
+                f"longer than {const.MAX_EVENT_TYPE} characters",
+            )
+        return
+
+    _entity_id(when.get("entity"), f"{path}.entity")
+
+    if trigger_type == "state":
+        to = when.get("to")
+        if isinstance(to, str):
+            states = [to]
+        elif isinstance(to, list):
+            if not to:
+                _fail(f"{path}.to", "expected a non-empty list")
+            if len(to) > const.MAX_TRIGGER_STATES:
+                _fail(
+                    f"{path}.to",
+                    f"more than {const.MAX_TRIGGER_STATES} states",
+                )
+            states = []
+            for index, state in enumerate(to):
+                state_path = f"{path}.to[{index}]"
+                states.append(_string(state, state_path))
+            if len(set(states)) != len(states):
+                _fail(f"{path}.to", "duplicate states")
+        else:
+            _fail(f"{path}.to", "expected a string or a list of strings")
+        if "from" in when:
+            _string(when["from"], f"{path}.from")
+        if "for" in when:
+            wait = _int(when["for"], f"{path}.for")
+            if not 0 <= wait <= const.MAX_RULE_FOR:
+                _fail(f"{path}.for", f"outside 0..{const.MAX_RULE_FOR}")
+        return
+
+    # numeric
+    if "for" in when:
+        wait = _int(when["for"], f"{path}.for")
+        if not 0 <= wait <= const.MAX_RULE_FOR:
+            _fail(f"{path}.for", f"outside 0..{const.MAX_RULE_FOR}")
+    above = when.get("above")
+    below = when.get("below")
+    if above is None and below is None:
+        _fail(path, "expected at least one of 'above' or 'below'")
+    if above is not None:
+        above = _number(above, f"{path}.above")
+    if below is not None:
+        below = _number(below, f"{path}.below")
+    if above is not None and below is not None and above >= below:
+        _fail(path, "'above' must be less than 'below'")
+
+
+def _validate_rules(
+    screen: Mapping[str, Any],
+    path: str,
+    display_ids: set[str] | None,
+) -> None:
+    """Optional per-screen rules: triggers that select a mode."""
+    rules = screen.get("rules")
+    if rules is None:
+        return
+    if not isinstance(rules, list):
+        _fail(f"{path}.rules", "expected a list")
+    if len(rules) > const.MAX_SCREEN_RULES:
+        _fail(
+            f"{path}.rules",
+            f"more than {const.MAX_SCREEN_RULES} rules",
+        )
+
+    modes = screen.get("modes")
+    mode_ids = set(modes) if isinstance(modes, dict) else set()
+    seen: set[str] = set()
+    for index, rule in enumerate(rules):
+        rule_path = f"{path}.rules[{index}]"
+        if not isinstance(rule, dict):
+            _fail(rule_path, "expected an object")
+        _check_keys(rule, RULE_KEYS, rule_path)
+
+        rule_id = _dynamic_id(rule.get("id"), f"{rule_path}.id", const.MAX_RULE_ID)
+        if rule_id in seen:
+            _fail(f"{rule_path}.id", f"duplicate rule id {rule_id!r}")
+        seen.add(rule_id)
+
+        mode = _string(rule.get("mode"), f"{rule_path}.mode")
+        if mode not in mode_ids:
+            _fail(f"{rule_path}.mode", f"unknown mode {mode!r} on this screen")
+
+        _validate_trigger(rule.get("when"), f"{rule_path}.when")
+        when = rule.get("when")
+        if (
+            isinstance(when, dict)
+            and when.get("type") == "state"
+            and "from" in when
+            and _int(rule.get("hold", 0), f"{rule_path}.hold") == 0
+        ):
+            _fail(
+                f"{rule_path}.when.from",
+                "requires a hold greater than 0 (edge-triggered)",
+            )
+
+        if "priority" in rule:
+            priority = _int(rule["priority"], f"{rule_path}.priority")
+            if not 0 <= priority <= const.MAX_RULE_PRIORITY:
+                _fail(
+                    f"{rule_path}.priority",
+                    f"outside 0..{const.MAX_RULE_PRIORITY}",
+                )
+        if "hold" in rule:
+            hold = _int(rule["hold"], f"{rule_path}.hold")
+            if not 0 <= hold <= const.MAX_RULE_HOLD:
+                _fail(f"{rule_path}.hold", f"outside 0..{const.MAX_RULE_HOLD}")
+        for key in ("navigate", "dismissible"):
+            if key in rule:
+                _boolean(rule[key], f"{rule_path}.{key}")
+
+        displays = rule.get("displays")
+        if displays is not None:
+            if not isinstance(displays, list) or not displays:
+                _fail(f"{rule_path}.displays", "expected a non-empty list")
+            if len(displays) > const.MAX_RULE_DISPLAYS:
+                _fail(
+                    f"{rule_path}.displays",
+                    f"more than {const.MAX_RULE_DISPLAYS} displays",
+                )
+            seen_displays: set[str] = set()
+            for display_index, display_id in enumerate(displays):
+                display_path = f"{rule_path}.displays[{display_index}]"
+                display_id = _string(display_id, display_path)
+                if not DISPLAY_ID.match(display_id):
+                    _fail(
+                        display_path,
+                        "use only lowercase letters, digits or '_'",
+                    )
+                if display_id in seen_displays:
+                    _fail(display_path, f"duplicate display {display_id!r}")
+                if display_ids is not None and display_id not in display_ids:
+                    _fail(display_path, f"unknown display {display_id!r}")
+                seen_displays.add(display_id)
+
+
+def _prune_display_scope(screens: list[Any], display_id: str) -> None:
+    """Drop a deleted display from every rule's optional scope.
+
+    A rule scoped only to that display can never run again, so it is
+    removed rather than widened to every display.
+    """
+    for screen in screens:
+        if not isinstance(screen, dict):
+            continue
+        rules = screen.get("rules")
+        if not isinstance(rules, list):
+            continue
+        kept: list[Any] = []
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            displays = rule.get("displays")
+            if not isinstance(displays, list):
+                kept.append(rule)
+                continue
+            narrowed = [value for value in displays if value != display_id]
+            if len(narrowed) == len(displays):
+                kept.append(rule)
+            elif narrowed:
+                kept.append({**rule, "displays": narrowed})
+        if kept:
+            screen["rules"] = kept
+        else:
+            screen.pop("rules", None)
+
+
+def _scope_cloned_rules(
+    screen: dict[str, Any],
+    scope: str,
+    display_id: str | None,
+) -> None:
+    """Drop cloned rules that are scoped away from the clone's display.
+
+    A global clone keeps its scopes. A local clone (tailor or local
+    duplicate) only keeps rules that apply to its owner or are unscoped.
+    """
+    if scope != const.SCREEN_SCOPE_LOCAL or display_id is None:
+        return
+    rules = screen.get("rules")
+    if not isinstance(rules, list):
+        return
+    kept = [
+        rule
+        for rule in rules
+        if not isinstance(rule, dict)
+        or not isinstance(rule.get("displays"), list)
+        or display_id in rule["displays"]
+    ]
+    if kept:
+        screen["rules"] = kept
+    else:
+        screen.pop("rules", None)
+
+
 def _validate_screens(library: Mapping[str, Any], registry: Registry) -> None:
     screens = library.get("screens")
     if not isinstance(screens, list):
@@ -307,6 +770,8 @@ def _validate_screens(library: Mapping[str, Any], registry: Registry) -> None:
         )
 
     stripped: list[dict[str, Any]] = []
+    raw_displays = library.get("displays")
+    display_ids = set(raw_displays) if isinstance(raw_displays, dict) else None
     for index, screen in enumerate(screens):
         path = f"library.screens[{index}]"
         if not isinstance(screen, dict):
@@ -344,6 +809,13 @@ def _validate_screens(library: Mapping[str, Any], registry: Registry) -> None:
     # Reuse the panel document's screen/instance/card/binding rules without
     # its per-document screen and byte caps (each display has its own cap).
     layout.validate_screens(stripped, registry, allow_relay=True)
+
+    # Modes and rules are checked after the base screens so a bad card is
+    # reported at its own path, not under a mode that happens to mention it.
+    for index, screen in enumerate(screens):
+        path = f"library.screens[{index}]"
+        _validate_modes(screen, registry, path)
+        _validate_rules(screen, path, display_ids)
 
     screen_map = _screen_map(library)
     for screen in screens:
@@ -722,11 +1194,23 @@ def _entry_name(entry_names: Mapping[str, str] | None, entry_id: str) -> str:
     return entry_id[: const.MAX_DISPLAY_NAME]
 
 
+def migrate_v2_library(document: Mapping[str, Any]) -> dict[str, Any]:
+    """Upgrade a stored v2 library to schema v3.
+
+    The v2 shape is already valid as v3 because ``modes`` and ``rules`` are
+    optional on every screen; only the schema marker changes. The copy keeps
+    any forward-compatible keys so a later migration can use them.
+    """
+    migrated = copy.deepcopy(dict(document))
+    migrated["schema_version"] = LIBRARY_SCHEMA_VERSION
+    return migrated
+
+
 def migrate_v1_library(
     library: Mapping[str, Any],
     entry_names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Upgrade a stored v1 library to schema v2.
+    """Upgrade a stored v1 library to the current schema (v3).
 
     Every existing screen becomes global (they were shared by every panel).
     Every entry-keyed display becomes a logical display with a slugged id,
@@ -1057,10 +1541,12 @@ def _taken_card_ids(library: Mapping[str, Any]) -> set[str]:
 def _regenerate_card_ids(
     screen: dict[str, Any],
     taken: set[str],
-) -> None:
+) -> dict[str, str]:
+    """Give every card a fresh id; return the old->new mapping."""
+    mapping: dict[str, str] = {}
     instances = screen.get("instances")
     if not isinstance(instances, list):
-        return
+        return mapping
     for instance in instances:
         if not isinstance(instance, dict):
             continue
@@ -1073,7 +1559,28 @@ def _regenerate_card_ids(
             const.MAX_CARD_ID,
         )
         instance["id"] = new_id
+        mapping[card_id] = new_id
         taken.add(new_id)
+    return mapping
+
+
+def _remap_mode_cards(
+    screen: dict[str, Any],
+    mapping: Mapping[str, str],
+) -> None:
+    """Point a cloned screen's mode overrides at its fresh card ids."""
+    modes = screen.get("modes")
+    if not isinstance(modes, dict):
+        return
+    for mode in modes.values():
+        if not isinstance(mode, dict):
+            continue
+        overrides = mode.get("cards")
+        if not isinstance(overrides, dict):
+            continue
+        mode["cards"] = {
+            mapping.get(card_id, card_id): rect for card_id, rect in overrides.items()
+        }
 
 
 def tailor_screen(
@@ -1120,7 +1627,9 @@ def tailor_screen(
     clone["owner_display_id"] = display_id
     clone.pop("archived", None)
     clone.pop("archived_from", None)
-    _regenerate_card_ids(clone, _taken_card_ids(updated))
+    card_ids = _regenerate_card_ids(clone, _taken_card_ids(updated))
+    _remap_mode_cards(clone, card_ids)
+    _scope_cloned_rules(clone, const.SCREEN_SCOPE_LOCAL, display_id)
     updated["screens"].append(clone)
 
     order = display.get("order")
@@ -1158,7 +1667,8 @@ def archive_display_screens(
     updated = _copy_library(library)
     displays = updated.get("displays")
     if not isinstance(displays, dict) or not isinstance(displays.get(display_id), dict):
-        _fail(f"library.displays.{display_id}", f"unknown display {display_id!r}")
+        # Idempotent: a display that is already gone is left alone.
+        return updated
     display = displays[display_id]
     name = display.get("name")
     if not isinstance(name, str) or not name:
@@ -1174,6 +1684,7 @@ def archive_display_screens(
             ):
                 screen["archived"] = True
                 screen["archived_from"] = name
+        _prune_display_scope(screens, display_id)
     displays.pop(display_id, None)
     return updated
 
@@ -1234,7 +1745,7 @@ def duplicate_screen(
     display_id: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Clone a screen as a new global or display-local screen."""
-    if scope not in SCOPES:
+    if not isinstance(scope, str) or scope not in SCOPES:
         _fail("scope", f"expected one of {sorted(SCOPES)}")
     if scope == const.SCREEN_SCOPE_LOCAL:
         displays = library.get("displays")
@@ -1265,7 +1776,9 @@ def duplicate_screen(
         clone.pop("owner_display_id", None)
     clone.pop("archived", None)
     clone.pop("archived_from", None)
-    _regenerate_card_ids(clone, _taken_card_ids(updated))
+    card_ids = _regenerate_card_ids(clone, _taken_card_ids(updated))
+    _remap_mode_cards(clone, card_ids)
+    _scope_cloned_rules(clone, scope, display_id)
     _validate_nav_targets(clone, _screen_map(updated), scope, display_id)
     updated["screens"].append(clone)
     return updated, new_id

@@ -3,16 +3,19 @@
 Status: **implemented** in the HA integration and editor. The firmware
 bounce-background item remains in the sibling `habi-panel` firmware repo.
 
-This document describes the next evolution of the Habi Panel editor and
-HA-side layout storage. It replaces the current model where a display is
-keyed directly by a Home Assistant config entry and every screen is shared
-by every panel.
+This document describes the screen library model shipped in the Habi
+Panel editor and HA-side layout storage. The previous implementation
+(integration `v0.5.0b3`) stored one shared `library` with a `screens` list
+and `displays` keyed by config entry id, where every screen was shared by
+every panel.
 
-The current implementation (integration `v0.5.0b3`) stores one shared
-`library` with a `screens` list and `displays` keyed by config entry id.
-This proposal keeps the shared library idea but separates **screens**,
+The v2 model keeps the shared library idea but separates **screens**,
 **logical displays**, and **physical panels**, adds global/local screen
 scopes, archive support, and a Tailor flow.
+
+Schema 3 adds optional library-only `modes` and `rules` to each screen for
+dynamic presentation; they are stripped from panel documents and evaluated
+by Home Assistant. See `docs/ha-integration.md` -> "Dynamic screen modes".
 
 ---
 
@@ -196,11 +199,11 @@ consistent.
 
 ## 7. Data model
 
-Library storage (`habi_panel.library`) becomes schema version 2:
+Library storage (`habi_panel.library`) becomes schema version 3:
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "revision": 12,
   "screens": [
     {
@@ -592,7 +595,7 @@ Extend payloads:
 ```
 library/get →
 {
-  library: { schema_version: 2, revision, screens, displays },
+  library: { schema_version: 3, revision, screens, displays },
   panels: [{ entry_id, name, device_id, online, display, relays: [...] }]
 }
 ```

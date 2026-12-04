@@ -7,6 +7,7 @@ import {
   clamp,
   componentMap,
   instanceRect,
+  modeCardRect,
   snap,
 } from "../model";
 import type {
@@ -15,6 +16,7 @@ import type {
   ComponentInfo,
   DraftInstance,
   EntityInfo,
+  ModeCardRect,
   Rect,
   Registry,
   ScreenChrome,
@@ -44,6 +46,12 @@ interface CanvasProps {
   overlapKeys: Set<string>;
   zoom: number;
   showGrid: boolean;
+  mode: string | null;
+  modeCards?: Record<string, ModeCardRect>;
+  preview?: boolean;
+  onTogglePreview?: () => void;
+  onExitMode?: () => void;
+  onToggleVisible?: (key: string) => void;
   onSelect: (key: string | null) => void;
   onSelectChrome: (slot: ChromeSlot | null) => void;
   onUpdate: (key: string, rect: Rect) => void;
@@ -62,6 +70,7 @@ const PREVIEWS: Record<
   main_light_card: { title: "Lights", subtitle: "Ceiling", header: "Lights" },
   heating_card: { title: "Heating", subtitle: "Living room", header: "Heating" },
   blinds_card: { title: "Blinds", subtitle: "Living room", header: "Blinds" },
+  media_card: { title: "Now playing", subtitle: "Artist · Album", header: "Media" },
 };
 
 function resizeRect(
@@ -116,6 +125,12 @@ export function Canvas({
   overlapKeys,
   zoom,
   showGrid,
+  mode,
+  modeCards,
+  preview = false,
+  onTogglePreview,
+  onExitMode,
+  onToggleVisible,
   onSelect,
   onSelectChrome,
   onUpdate,
@@ -190,8 +205,9 @@ export function Canvas({
   const startDrag = (
     event: ReactPointerEvent,
     instance: DraftInstance,
-    mode: "move" | "resize",
+    dragMode: "move" | "resize",
     handle?: Handle,
+    origin: Rect = instanceRect(instance),
   ) => {
     if (event.button !== 0) {
       return;
@@ -205,11 +221,11 @@ export function Canvas({
     }
     setDrag({
       key: instance.key,
-      mode,
+      mode: dragMode,
       handle,
       startX: event.clientX,
       startY: event.clientY,
-      origin: instanceRect(instance),
+      origin,
       component,
     });
   };
@@ -243,9 +259,40 @@ export function Canvas({
   };
 
   const placed = instances.filter((instance) => !instance.pinned);
+  const overrideFor = (instance: DraftInstance) =>
+    mode && instance.id ? modeCards?.[instance.id] : undefined;
+  const hiddenInMode = (instance: DraftInstance) =>
+    mode !== null && overrideFor(instance)?.visible === false;
 
   return (
-    <div className="hp-canvas-wrap" onPointerDown={() => onSelect(null)}>
+    <>
+      {mode ? (
+        <div className="hp-mode-bar">
+          <ha-icon icon="mdi:animation-outline" />
+          <span>
+            Editing mode: <strong>{mode}</strong>
+          </span>
+          <span className="hp-hint">
+            Drag to move cards in this mode; hidden cards are dimmed.
+          </span>
+          <span className="hp-spacer" />
+          {onTogglePreview ? (
+            <button
+              className={`hp-button small ${preview ? "primary" : "ghost"}`}
+              onClick={onTogglePreview}
+              title="Hide hidden cards and base-layout ghosts"
+            >
+              {preview ? "Exit preview" : "Preview mode"}
+            </button>
+          ) : null}
+          {onExitMode ? (
+            <button className="hp-button small" onClick={onExitMode}>
+              Back to base layout
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      <div className="hp-canvas-wrap" onPointerDown={() => onSelect(null)}>
       <div
         className="hp-canvas-shell"
         style={{
@@ -285,6 +332,34 @@ export function Canvas({
               ))
             : null}
 
+          {mode && !preview
+            ? placed.map((instance) => {
+                const base = instanceRect(instance);
+                const shown = modeCardRect(instance, overrideFor(instance));
+                if (
+                  base.x === shown.x &&
+                  base.y === shown.y &&
+                  base.w === shown.w &&
+                  base.h === shown.h
+                ) {
+                  return null;
+                }
+                return (
+                  <div
+                    key={`ghost-${instance.key}`}
+                    className="hp-mode-ghost"
+                    style={{
+                      left: `${base.x}px`,
+                      top: `${base.y}px`,
+                      width: `${base.w}px`,
+                      height: `${base.h}px`,
+                    }}
+                    aria-hidden="true"
+                  />
+                );
+              })
+            : null}
+
           {placed.length === 0 ? (
             <div className="hp-empty-card">
               {readOnly
@@ -298,9 +373,16 @@ export function Canvas({
             if (!component) {
               return null;
             }
-            const rect = instanceRect(instance);
+            const override = overrideFor(instance);
+            const hidden = hiddenInMode(instance);
+            if (mode && preview && hidden) {
+              return null;
+            }
+            const rect = mode
+              ? modeCardRect(instance, override)
+              : instanceRect(instance);
             const selected = instance.key === selectedKey;
-            const preview = PREVIEWS[component.name] ?? {
+            const previewData = PREVIEWS[component.name] ?? {
               title: component.name,
               subtitle: "Placeable component",
               header: component.name,
@@ -320,7 +402,7 @@ export function Canvas({
             const title =
               instance.title?.trim() ||
               entity?.name ||
-              (instance.relay ? `Relay ${instance.relay}` : preview.header);
+              (instance.relay ? `Relay ${instance.relay}` : previewData.header);
             const subtitle =
               instance.subtitle !== undefined
                 ? instance.subtitle
@@ -328,7 +410,7 @@ export function Canvas({
                   ? autoSubtitle
                   : instance.relay
                     ? relayEntityId ?? "Built-in relay"
-                    : preview.subtitle;
+                    : previewData.subtitle;
             return (
               <div
                 key={instance.key}
@@ -336,6 +418,7 @@ export function Canvas({
                   "hp-instance",
                   selected ? "selected" : "",
                   overlapKeys.has(instance.key) ? "overlap" : "",
+                  hidden ? "mode-hidden" : "",
                 ]
                   .filter(Boolean)
                   .join(" ")}
@@ -345,10 +428,21 @@ export function Canvas({
                   width: `${rect.w}px`,
                   height: `${rect.h}px`,
                 }}
-                onPointerDown={(event) => startDrag(event, instance, "move")}
+                onPointerDown={(event) => {
+                  if (hidden) {
+                    // Keep hidden cards selectable without starting a drag.
+                    event.stopPropagation();
+                    event.preventDefault();
+                    if (event.button === 0) {
+                      onSelect(instance.key);
+                    }
+                    return;
+                  }
+                  startDrag(event, instance, "move", undefined, rect);
+                }}
                 onDoubleClick={(event) => {
                   event.stopPropagation();
-                  if (!readOnly) {
+                  if (!readOnly && !hidden) {
                     onDuplicate(instance.key);
                   }
                 }}
@@ -406,13 +500,31 @@ export function Canvas({
                     )}
                   </div>
                 </div>
-                {selected && !readOnly
+                {mode && hidden && onToggleVisible && !readOnly ? (
+                  <button
+                    type="button"
+                    className="hp-mode-eye"
+                    title="Show in this mode"
+                    aria-label={`Show ${title} in this mode`}
+                    onPointerDown={(event) => {
+                      event.stopPropagation();
+                      event.preventDefault();
+                    }}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onToggleVisible(instance.key);
+                    }}
+                  >
+                    <ha-icon icon="mdi:eye-off" />
+                  </button>
+                ) : null}
+                {selected && !readOnly && !hidden
                   ? HANDLES.map((handle) => (
                       <span
                         key={handle}
                         className={`hp-handle ${handle}`}
                         onPointerDown={(event) =>
-                          startDrag(event, instance, "resize", handle)
+                          startDrag(event, instance, "resize", handle, rect)
                         }
                       />
                     ))
@@ -422,7 +534,8 @@ export function Canvas({
           })}
         </div>
       </div>
-    </div>
+      </div>
+    </>
   );
 }
 

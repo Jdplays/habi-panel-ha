@@ -84,6 +84,18 @@ LIBRARY_DELETE_SCREEN_SCHEMA: Any = {
     vol.Required("screen_id"): cv.string,
 }
 
+DYNAMICS_GET_SCHEMA: Any = {vol.Required("type"): const.WS_TYPE_DYNAMICS_GET}
+
+DYNAMICS_TEST_SCHEMA: Any = {
+    vol.Required("type"): const.WS_TYPE_DYNAMICS_TEST,
+    vol.Required("entry_id"): cv.string,
+    vol.Required("screen"): cv.string,
+    vol.Required("mode"): cv.string,
+    vol.Optional("hold", default=0): vol.All(
+        int, vol.Range(min=0, max=const.MAX_RULE_HOLD)
+    ),
+}
+
 
 def _entry(
     hass: HomeAssistant,
@@ -346,6 +358,47 @@ async def ws_delete_screen(
 
 
 @websocket_api.require_admin
+@websocket_api.websocket_command(DYNAMICS_GET_SCHEMA)
+@websocket_api.async_response
+async def ws_get_dynamics(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return the active mode per screen for each panel's runtime."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    connection.send_result(msg["id"], {"panels": manager.dynamics_state()})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(DYNAMICS_TEST_SCHEMA)
+@websocket_api.async_response
+async def ws_test_dynamics(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Preview a screen mode on a live panel."""
+    entry = _entry(hass, connection, msg)
+    if entry is None:
+        return
+    manager: SessionManager = hass.data[const.DOMAIN]
+    try:
+        result = await manager.async_test_mode(
+            entry,
+            msg["screen"],
+            msg["mode"],
+            msg.get("hold", 0),
+        )
+    except LayoutError as err:
+        connection.send_error(
+            msg["id"], websocket_api.const.ERR_INVALID_FORMAT, str(err)
+        )
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
 @websocket_api.websocket_command(REGISTRY_SCHEMA)
 @websocket_api.async_response
 async def ws_get_registry(
@@ -393,4 +446,6 @@ async def async_register_layout_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_restore_screen)
     websocket_api.async_register_command(hass, ws_duplicate_screen)
     websocket_api.async_register_command(hass, ws_delete_screen)
+    websocket_api.async_register_command(hass, ws_get_dynamics)
+    websocket_api.async_register_command(hass, ws_test_dynamics)
     websocket_api.async_register_command(hass, ws_get_registry)

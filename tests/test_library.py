@@ -54,7 +54,7 @@ def _library(
     if screens is None:
         screens = [_global("home")]
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "revision": revision,
         "screens": screens,
         "displays": displays or {},
@@ -166,10 +166,10 @@ def test_validate_library_accepts_an_empty_library() -> None:
 @pytest.mark.parametrize(
     ("library_document", "message"),
     [
-        ({"schema_version": 1, "screens": [], "displays": {}}, "expected 2"),
+        ({"schema_version": 1, "screens": [], "displays": {}}, "expected 3"),
         (
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "screens": [],
                 "displays": {},
                 "extra": True,
@@ -177,16 +177,16 @@ def test_validate_library_accepts_an_empty_library() -> None:
             "unknown keys",
         ),
         (
-            {"schema_version": 2, "screens": [], "displays": {}, "revision": -1},
+            {"schema_version": 3, "screens": [], "displays": {}, "revision": -1},
             "at least 0",
         ),
         (
-            {"schema_version": 2, "screens": {}, "displays": {}},
+            {"schema_version": 3, "screens": {}, "displays": {}},
             "expected a list",
         ),
         (
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "screens": [_global("home"), _global("home")],
                 "displays": {},
             },
@@ -194,7 +194,7 @@ def test_validate_library_accepts_an_empty_library() -> None:
         ),
         (
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "screens": [{"id": "home", "instances": []}],
                 "displays": {},
             },
@@ -202,7 +202,7 @@ def test_validate_library_accepts_an_empty_library() -> None:
         ),
         (
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "screens": [
                     {
                         "id": "home",
@@ -216,7 +216,7 @@ def test_validate_library_accepts_an_empty_library() -> None:
         ),
         (
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "screens": [
                     {
                         "id": "home",
@@ -231,7 +231,7 @@ def test_validate_library_accepts_an_empty_library() -> None:
         ),
         (
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "screens": [
                     {
                         "id": "home",
@@ -245,7 +245,7 @@ def test_validate_library_accepts_an_empty_library() -> None:
         ),
         (
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "screens": [_global("home", archived=True)],
                 "displays": {},
             },
@@ -253,7 +253,7 @@ def test_validate_library_accepts_an_empty_library() -> None:
         ),
         (
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "screens": [
                     {
                         "id": "home",
@@ -267,7 +267,7 @@ def test_validate_library_accepts_an_empty_library() -> None:
         ),
         (
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "screens": [
                     _global(f"screen{index}")
                     for index in range(const.MAX_LIBRARY_SCREENS + 1)
@@ -278,7 +278,7 @@ def test_validate_library_accepts_an_empty_library() -> None:
         ),
         (
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "screens": [],
                 "displays": "none",
             },
@@ -845,7 +845,7 @@ def test_migrate_merges_screens_and_builds_v2_displays() -> None:
         entry_names={"entry-one": "Kitchen", "entry-two": "Bedroom"},
     )
 
-    assert migrated["schema_version"] == 2
+    assert migrated["schema_version"] == 3
     assert [screen["id"] for screen in migrated["screens"]] == [
         "home",
         "rooms",
@@ -925,7 +925,7 @@ def test_migrate_v1_library_preserves_composition_and_marks_global() -> None:
 
     migrated = library.migrate_v1_library(stored, {"entry-one": "Dev Panel"})
 
-    assert migrated["schema_version"] == 2
+    assert migrated["schema_version"] == 3
     assert migrated["revision"] == 5
     assert [screen["scope"] for screen in migrated["screens"]] == [
         const.SCREEN_SCOPE_GLOBAL,
@@ -1060,7 +1060,7 @@ async def test_get_library_migrates_legacy_documents(
     result = await manager.async_get_library()
     library_document = result["library"]
 
-    assert library_document["schema_version"] == 2
+    assert library_document["schema_version"] == 3
     assert [screen["id"] for screen in library_document["screens"]] == [
         "home",
         "rooms",
@@ -1114,11 +1114,11 @@ async def test_get_library_migrates_a_stored_v1_library(
 
     result = await manager.async_get_library()
 
-    assert result["library"]["schema_version"] == 2
+    assert result["library"]["schema_version"] == 3
     display = next(iter(result["library"]["displays"].values()))
     assert display["panel_entry_id"] == paired_panel.entry_id
     assert display["name"] == paired_panel.title
-    assert (await manager.library_store.async_load())["schema_version"] == 2
+    assert (await manager.library_store.async_load())["schema_version"] == 3
 
 
 async def test_v1_migration_nulls_stale_panel_assignments(
@@ -1276,7 +1276,7 @@ async def test_save_library_rejects_invalid_library(
     hass: HomeAssistant, paired_panel: MockConfigEntry
 ) -> None:
     manager = _manager(hass)
-    with pytest.raises(layout.LayoutError, match="expected 2"):
+    with pytest.raises(layout.LayoutError, match="expected 3"):
         await manager.async_save_library({"schema_version": 1})
 
     assert await manager.library_store.async_load() is None
@@ -2400,6 +2400,14 @@ def test_duplicate_creates_global_and_local_copies() -> None:
     )
     assert new_local["scope"] == const.SCREEN_SCOPE_LOCAL
     assert new_local["owner_display_id"] == "living_room"
+
+
+def test_duplicate_screen_rejects_an_unhashable_scope() -> None:
+    """A direct caller with a JSON array scope gets LayoutError, not TypeError."""
+    library_document = _library(screens=[_global("home")])
+
+    with pytest.raises(layout.LayoutError, match="expected one of"):
+        library.duplicate_screen(library_document, "home", [])
 
 
 def test_delete_screen_repairs_displays_and_archives_when_empty() -> None:

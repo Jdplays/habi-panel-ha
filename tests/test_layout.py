@@ -117,7 +117,7 @@ def _document(*, device: str = DEVICE_ID, **overrides: object) -> dict[str, obje
 
 def test_vendored_registry_loads() -> None:
     registry = load_registry()
-    assert registry.version == "1.0.0"
+    assert registry.version == "1.1.0"
     assert registry.component("context_header") is not None
     assert registry.subject("brightness") is not None
     assert registry.component("context_header").pinned is True

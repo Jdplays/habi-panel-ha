@@ -325,7 +325,11 @@ The integration formats what the current components draw:
 - light/switch: on state and brightness (`50%`, or `On`/`Off`);
 - climate: current temperature and target/action text; sensor:
   state and unit;
-- cover: position, moving, and closed state.
+- cover: position, moving, and closed state;
+- media_player: playback state, track title, artist/album subtitle, and
+  `progress` (`1:23 / 3:45`) plus `progress_pct` for the card's bar. While
+  playing, HA pushes a progress update once a second; pauses and track
+  changes use the normal entity-change path.
 
 The `cards` payload carries each card's stable `id`, `title`,
 `subtitle`, and a small `values` object. Values are pushed after the
@@ -431,7 +435,7 @@ and at most one panel assignment. HA stores the library in its own store
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "revision": 12,
   "screens": [
     { "id": "home", "scope": "global", "instances": [ "…" ] },
@@ -482,8 +486,9 @@ and at most one panel assignment. HA stores the library in its own store
   uses a relay but has no panel cannot be saved.
 - On first read after an upgrade, a stored v1 library is migrated in place:
   its entry-keyed displays become slugged logical displays with
-  `panel_entry_id`, and every existing screen becomes global. When no
-  library exists, the stored per-panel documents are merged into one:
+  `panel_entry_id`, and every existing screen becomes global. A stored v2
+  library only gains the schema marker; its screens keep their content.
+  When no library exists, the stored per-panel documents are merged into one:
   screens are merged by id (first document wins), and each panel gets a
   display from its old footer tab order (then any remaining screens), its
   `display`/home when present, and its header. Legacy documents without
@@ -496,6 +501,119 @@ and at most one panel assignment. HA stores the library in its own store
   operations. The editor loads with `get`, keeps structural edits in a
   draft, and persists them with `save`/`reset`; a save or library mutation
   fires `habi_panel_library_updated`.
+
+### Dynamic screen modes (library schema 3)
+
+A screen may carry two optional, library-only collections. Neither ever
+appears in a panel document; Home Assistant evaluates them and sends the
+resolved presentation over the session.
+
+```json
+{
+  "id": "home",
+  "modes": {
+    "media": {
+      "transition_ms": 450,
+      "cards": {
+        "card_media":  { "x": 24, "y": 96,  "w": 672, "h": 520 },
+        "card_lights": { "x": 24, "y": 632, "w": 328, "h": 72 }
+      }
+    }
+  },
+  "rules": [
+    {
+      "id": "media_playing",
+      "mode": "media",
+      "when": { "type": "state", "entity": "media_player.living_room",
+                "to": ["playing"], "for": 2 },
+      "priority": 20,
+      "navigate": true
+    }
+  ]
+}
+```
+
+- A **mode** is a named set of overrides for the cards on that screen.
+  Each override may set `x`, `y`, `w`, `h`, and `visible`; omitted fields
+  inherit the card's base rect, and `visible: false` animates the card out.
+  The merged rect must still satisfy the component's size range. Up to 8
+  modes per screen; `transition_ms` is 100–2000 (default 400).
+- A **rule** selects one of that screen's modes. Higher `priority` wins
+  (0–100, default 0); `hold` is seconds (0 means while the trigger holds
+  for state/numeric, and until dismissed or superseded for time/event);
+  `navigate` switches the panel to this screen; `dismissible` lets the
+  panel clear the rule; `displays` optionally scopes it (up to 32).
+- Triggers are `state` (entity, `to`/`from`, optional `for`), `numeric`
+  (`above`/`below`, optional `for`), `time` (`at` HH:MM plus optional
+  `days`), `event` (HA bus event type, up to 64 characters), and `manual`.
+  A state `from` requires `hold > 0`: it marks an edge transition.
+  Home Assistant templates are not accepted: the trigger set is fixed and
+  validated.
+- Up to 32 rules per screen. Mode and rule ids start with a lowercase
+  letter and contain lowercase letters, digits, or `_`; the mode id
+  `default` is reserved. Duplicating or tailoring a screen clones its
+  modes and rules, remaps the mode card ids to the new cards, and drops
+  local-clone rules scoped to other displays.
+- Archived screens retain their modes and rules read-only; the runtime
+  never activates a rule on an archived screen.
+
+**Runtime.** Home Assistant evaluates the rules for each connected,
+assigned display and pushes a `habi_panel/presentation` message over the
+session. It re-evaluates after `hello` and after every successful library
+save; a reset or unassignment stops the runtime, while a disconnect only
+pauses its pushes. A save while the panel is offline keeps the runtime and
+its state; sends are simply dropped until the panel returns. The runtime
+object survives a reconnect and any save that leaves its cards, modes, and
+rules unchanged, so dismissals and timed activations are not lost; it
+re-sends the active snapshot when the panel reconnects. A rebuilt controller
+carries suppression and held time/event/edge activations across the rebuild.
+An explicit `reset_layout` disables dynamics until a new layout is published.
+
+```json
+{
+  "type": "habi_panel/presentation",
+  "revision": 12,
+  "presentations": {
+    "home": {
+      "mode": "media",
+      "transition_ms": 450,
+      "cards": [
+        { "id": "card_lights", "x": 24, "y": 632, "w": 328, "h": 72,
+          "visible": true }
+      ]
+    }
+  },
+  "navigate": "home"
+}
+```
+
+- Only screens whose resolved mode changed since the last push are
+  included. A screen returning to its default sends
+  `{"mode": "default", "transition_ms": 400, "cards": []}` so the panel
+  resets cards that a previous mode moved.
+- A non-default mode includes every card touched by any mode on that
+  screen, sorted by card id: the active mode's override where present and
+  the base card rect otherwise. `visible: false` hides a card.
+- `navigate` is present only on a real activation that takes a screen
+  from default to a rule whose `navigate` is true; the initial evaluation
+  after start never navigates.
+- For `state`/`numeric` rules, `hold: 0` is level-triggered (active while
+  the condition holds); `hold > 0` fires on false-to-true and stays active
+  for that many seconds. For `time`/`event`/`manual`, `hold: 0` stays
+  active until dismissed or superseded and `hold > 0` is a timed
+  activation. `for` requires the condition to stay true continuously
+  before activation.
+- Higher `priority` wins per screen; ties go to the most recently
+  activated rule. A screen with no active rule is `default`.
+- The panel may dismiss a rule with
+  `{"type": "habi_panel/dismiss", "id": 7, "screen": "home", "mode":
+  "media"}`. Only dismissible rules clear. Dismissing a level-triggered
+  state/numeric rule suppresses it until its condition goes false; other
+  rules are simply deactivated.
+- Admin WebSocket commands: `habi_panel/dynamics/get` returns
+  `{"panels": {entry_id: {screen: mode}}}` for running runtimes, and
+  `habi_panel/dynamics/test` accepts `{entry_id, screen, mode, hold?}` to
+  activate a synthetic manual rule on the live panel.
 
 ## The layout document (canonical format)
 

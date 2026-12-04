@@ -16,13 +16,14 @@ ENTITY_DOMAINS: dict[str, frozenset[str]] = {
     "main_light_card": frozenset({"light", "switch", "input_boolean", "fan"}),
     "heating_card": frozenset({"climate", "sensor"}),
     "blinds_card": frozenset({"cover"}),
+    "media_card": frozenset({"media_player"}),
 }
 
 ENTITY_ID = re.compile(r"^[a-z][a-z0-9_]*\.[a-z0-9_]+$")
 CARD_ACTIONS = frozenset({"none", "toggle", "turn_on", "turn_off", "navigate", "popup"})
 POPUP_TYPES = frozenset({"heating"})
 CONTROL_DOMAINS = frozenset(
-    {"light", "switch", "input_boolean", "fan", "climate", "cover"}
+    {"light", "switch", "input_boolean", "fan", "climate", "cover", "media_player"}
 )
 SERVICE_ACTIONS: dict[str, str] = {
     "toggle": "toggle",
@@ -35,6 +36,7 @@ CARD_TITLES = {
     "main_light_card": "Lights",
     "heating_card": "Heating",
     "blinds_card": "Blinds",
+    "media_card": "Media",
 }
 
 

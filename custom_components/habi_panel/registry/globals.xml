@@ -95,7 +95,7 @@
         <bin name="ui_text" size="26" src_path="fonts/Inter-Regular.ttf" bpp="4" range="0x20-0x7F" symbols="°·" as_file="false" />
         <bin name="ui_title" size="32" src_path="fonts/Inter-Regular.ttf" bpp="4" range="0x20-0x7F" symbols="°·" as_file="false" />
         <bin name="ui_value" size="44" src_path="fonts/Inter-Regular.ttf" bpp="4" range="0x20-0x7F" symbols="°·" as_file="false" />
-        <bin name="ui_icon" size="28" src_path="fonts/FontAwesome.woff" bpp="4" range="0xf013,0xf0f3,0xf06d,0xf0eb,0xf043,0xf011,0xf03d,0xf0dc,0xf00d,0xf0c2,0xf185,0xf0e7,0xf128,0xf0d0,0xf00a,0xf2dc,0xf039,0xf017,0xf015,0xf053" symbols="" as_file="false" />
+        <bin name="ui_icon" size="28" src_path="fonts/FontAwesome.woff" bpp="4" range="0xf001,0xf013,0xf0f3,0xf06d,0xf0eb,0xf043,0xf011,0xf03d,0xf0dc,0xf00d,0xf0c2,0xf185,0xf0e7,0xf128,0xf0d0,0xf00a,0xf2dc,0xf039,0xf017,0xf015,0xf053,0xf023,0xf3c1" symbols="" as_file="false" />
         <bin name="ui_badge" size="18" src_path="fonts/Inter-Regular.ttf" bpp="4" range="0x20-0x7F" symbols="°·" as_file="false" />
     </fonts>
 </globals>

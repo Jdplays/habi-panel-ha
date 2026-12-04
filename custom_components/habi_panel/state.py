@@ -9,6 +9,7 @@ mapped globally, so a panel can show several lights or covers.
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -40,6 +41,19 @@ def _temperature(value: Any, unit: str) -> str:
     if number == int(number):
         number = int(number)
     return f"{number}{unit}" if unit else str(number)
+
+
+def _clock(value: Any) -> str | None:
+    """Format media position/duration as m:ss or h:mm:ss."""
+    try:
+        seconds = max(0, int(float(value)))
+    except TypeError, ValueError, OverflowError:
+        return None
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{seconds:02d}"
+    return f"{minutes}:{seconds:02d}"
 
 
 def _unit(hass: HomeAssistant, attributes: dict[str, Any]) -> str:
@@ -194,13 +208,19 @@ def card_subtitle(
 ) -> str:
     """Resolve a card's subtitle, including the same-room suppression.
 
-    An explicit subtitle (including an empty string) wins. Without one,
-    the entity's area is shown only when it differs from the panel's own
-    area, so a panel in the kitchen does not label kitchen devices
-    "Kitchen".
+    An explicit subtitle (including an empty string) wins. A media card
+    defaults to the current track's artist/album. Otherwise the entity's
+    area is shown only when it differs from the panel's own area.
     """
     if card.subtitle is not None:
         return _text(card.subtitle)
+    if card.component == "media_card" and card.entity is not None:
+        state = hass.states.get(card.entity)
+        if state is not None:
+            for key in ("media_artist", "media_album_name"):
+                value = state.attributes.get(key)
+                if isinstance(value, str) and value.strip():
+                    return _text(value)
     if card.entity is None:
         return ""
     entity_area = _entity_area_id(hass, card.entity)
@@ -214,11 +234,15 @@ def card_title(
     hass: HomeAssistant,
     card: cards.CardConfig,
 ) -> str:
-    """The card heading: explicit title, entity name, or component name."""
+    """The card heading: explicit title, media title, entity name, or component."""
     if card.title is not None and card.title.strip():
         return _text(card.title)
     state = hass.states.get(card.entity) if card.entity else None
     if state is not None:
+        if card.component == "media_card":
+            media_title = state.attributes.get("media_title")
+            if isinstance(media_title, str) and media_title.strip():
+                return _text(media_title)
         friendly = state.attributes.get("friendly_name")
         if isinstance(friendly, str) and friendly:
             return _text(friendly)
@@ -332,10 +356,41 @@ def _cover_values(state: Any) -> dict[str, Any]:
     }
 
 
+def _media_values(hass: HomeAssistant, card: cards.CardConfig) -> dict[str, Any]:
+    """Playback state and progress for a media_player-backed card."""
+    state = hass.states.get(card.entity) if card.entity else None
+    if state is None:
+        return {"on": 0, "value": "Unavailable"}
+    playing = state.state == "playing"
+    values: dict[str, Any] = {
+        "on": 1 if playing else 0,
+        "value": state.state.replace("_", " ").title(),
+    }
+
+    position = _number(state.attributes.get("media_position"))
+    duration = _number(state.attributes.get("media_duration"))
+    updated = state.attributes.get("media_position_updated_at")
+    if playing and position is not None and isinstance(updated, dt.datetime):
+        if updated.tzinfo is None:
+            updated = updated.replace(tzinfo=dt.UTC)
+        elapsed = (dt_util.utcnow() - updated).total_seconds()
+        if elapsed > 0:
+            position += elapsed
+
+    if position is not None and duration and duration > 0:
+        values["progress"] = f"{_clock(position)} / {_clock(duration)}"
+        values["progress_pct"] = max(0, min(100, round(position * 100 / duration)))
+    elif duration:
+        values["progress"] = _clock(duration)
+    return values
+
+
 def card_values(hass: HomeAssistant, card: cards.CardConfig) -> dict[str, Any]:
     """The values for one card, or a compact unavailable state."""
     if card.component == "heating_card":
         return _heating_values(hass, card)
+    if card.component == "media_card":
+        return _media_values(hass, card)
     if card.entity is None:
         return {}
     state = hass.states.get(card.entity)

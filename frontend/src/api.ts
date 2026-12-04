@@ -29,6 +29,8 @@ export const WS = {
   libraryRestore: "habi_panel/library/restore",
   libraryDuplicate: "habi_panel/library/duplicate",
   libraryDeleteScreen: "habi_panel/library/delete_screen",
+  dynamicsGet: "habi_panel/dynamics/get",
+  dynamicsTest: "habi_panel/dynamics/test",
 } as const;
 
 export function fetchPanels(hass: Hass): Promise<PanelsResult> {
@@ -194,6 +196,40 @@ export function subscribeLibrary(
   callback: () => void,
 ): Promise<() => void> {
   return hass.connection.subscribeEvents(() => callback(), "habi_panel_library_updated");
+}
+
+export interface DynamicsGetResult {
+  /** Active mode per screen, keyed by config entry id. */
+  panels: Record<string, Record<string, string>>;
+}
+
+export interface DynamicsTestResult {
+  pushed: boolean;
+  screen: string;
+  mode: string;
+}
+
+export function fetchDynamics(hass: Hass): Promise<DynamicsGetResult> {
+  return hass.connection.sendMessagePromise<DynamicsGetResult>({
+    type: WS.dynamicsGet,
+  });
+}
+
+/** Preview a screen mode on a live panel through the dynamics runtime. */
+export function testMode(
+  hass: Hass,
+  entryId: string,
+  screen: string,
+  mode: string,
+  hold = 0,
+): Promise<DynamicsTestResult> {
+  return hass.connection.sendMessagePromise<DynamicsTestResult>({
+    type: WS.dynamicsTest,
+    entry_id: entryId,
+    screen,
+    mode,
+    hold,
+  });
 }
 
 export function errorMessage(error: unknown): string {

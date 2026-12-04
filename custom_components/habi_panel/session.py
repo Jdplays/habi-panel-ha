@@ -29,6 +29,7 @@ import asyncio
 import copy
 import datetime as dt
 import functools
+import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -49,7 +50,7 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
-from . import cards, const, demo_services, layout, library, pairing, state
+from . import cards, const, demo_services, dynamics, layout, library, pairing, state
 from .registry import Registry, load_registry
 
 _LOGGER = logging.getLogger(__name__)
@@ -113,6 +114,12 @@ RELAY_STATE_SCHEMA: Any = {
 }
 
 UNPAIR_SCHEMA: Any = {vol.Required("type"): const.TYPE_UNPAIR}
+
+DISMISS_SCHEMA: Any = {
+    vol.Required("type"): const.TYPE_DISMISS,
+    vol.Required("screen"): cv.string,
+    vol.Required("mode"): cv.string,
+}
 
 CARD_ACTION_SCHEMA: Any = {
     vol.Required("type"): const.TYPE_ACTION,
@@ -237,6 +244,32 @@ async def ws_unpair(
     )
 
 
+@websocket_api.ws_require_user(only_system_user=True)
+@websocket_api.websocket_command(DISMISS_SCHEMA)
+@websocket_api.async_response
+async def ws_dismiss(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """The panel dismissed a dynamic-mode rule it was showing."""
+    manager: SessionManager = hass.data[const.DOMAIN]
+    session = manager.session_for_connection(connection)
+    if session is None:
+        connection.send_error(
+            msg["id"],
+            const.ERR_PROTOCOL_ORDER,
+            "The panel must send hello before dismissing a rule",
+        )
+        return
+    dismissed = manager.handle_dynamics_dismiss(
+        session.entry,
+        msg["screen"],
+        msg["mode"],
+    )
+    connection.send_result(msg["id"], {"dismissed": dismissed})
+
+
 async def async_register_session_commands(hass: HomeAssistant) -> None:
     """Register the session's custom commands (called from async_setup)."""
     websocket_api.async_register_command(hass, ws_hello)
@@ -245,6 +278,7 @@ async def async_register_session_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_card_action)
     websocket_api.async_register_command(hass, ws_notification_action)
     websocket_api.async_register_command(hass, ws_timer_action)
+    websocket_api.async_register_command(hass, ws_dismiss)
     websocket_api.async_register_command(hass, ws_unpair)
 
 
@@ -316,6 +350,7 @@ class SessionManager:
         # connect/save/reset.
         self._card_configs: dict[str, dict[str, cards.CardConfig]] = {}
         self._card_unsub: dict[str, Callable[[], None]] = {}
+        self._media_clock_unsub: dict[str, Callable[[], None]] = {}
         # Header clock/weather/temperature data. The clock is re-sent on a
         # timer; the entity subscriptions cover weather and temperatures.
         self._header_configs: dict[str, dict[str, str | None]] = {}
@@ -326,6 +361,10 @@ class SessionManager:
         self._service_unsub: dict[str, Callable[[], None]] = {}
         self._service_locks: dict[str, asyncio.Lock] = {}
         self._service_last_notifications: dict[str, list[dict[str, str]]] = {}
+        # One dynamics runtime per connected/assigned panel. It evaluates
+        # library rules and pushes presentations over the live session.
+        self._dynamics: dict[str, dynamics.DynamicsController] = {}
+        self._dynamics_signatures: dict[str, str] = {}
 
     # -- relay state ----------------------------------------------------
 
@@ -488,6 +527,7 @@ class SessionManager:
             session.connection.send_message(layout.encode_reset())
         self.unload_cards(entry.entry_id)
         self.unload_header(entry.entry_id)
+        self.unload_dynamics(entry.entry_id)
         self._notify_layout_updated(entry.entry_id)
         return pushed
 
@@ -499,6 +539,7 @@ class SessionManager:
         """
         async with self._layout_lock(entry.entry_id):
             await self.layout_store.async_remove(entry.entry_id)
+        self.unload_dynamics(entry.entry_id)
 
         async with self._library_lock:
             stored = await self._async_ensure_library_locked()
@@ -601,11 +642,13 @@ class SessionManager:
         return rows
 
     async def _async_ensure_library_locked(self) -> dict[str, Any]:
-        """Return the library, migrating stored v1 data once.
+        """Return the library, migrating a stored older schema.
 
         The caller holds :attr:`_library_lock`. A stored v1 library is
-        upgraded in place (and saved); otherwise the first read merges the
-        legacy per-panel documents into a v2 library.
+        upgraded to logical displays; a v2 library only gains the schema
+        marker. In both cases the upgraded library is saved in place.
+        Otherwise the first read merges the legacy per-panel documents into
+        a current library.
         """
         entries = list(self.hass.config_entries.async_entries(const.DOMAIN))
         entry_names = {entry.entry_id: entry.title for entry in entries}
@@ -615,25 +658,28 @@ class SessionManager:
                 return stored
             if stored.get("schema_version") == 1:
                 migrated = library.migrate_v1_library(stored, entry_names)
-                known_ids = {entry.entry_id for entry in entries}
-                displays = migrated.get("displays")
-                if isinstance(displays, dict):
-                    for display in displays.values():
-                        if not isinstance(display, dict):
-                            continue
-                        panel_entry_id = display.get("panel_entry_id")
-                        if (
-                            isinstance(panel_entry_id, str)
-                            and panel_entry_id not in known_ids
-                        ):
-                            display["panel_entry_id"] = None
-                await self.library_store.async_save(migrated)
-                _LOGGER.info(
-                    "Migrated the shared screen library to schema %s",
-                    const.LIBRARY_SCHEMA_VERSION,
-                )
-                return migrated
-            return stored
+            elif stored.get("schema_version") == 2:
+                migrated = library.migrate_v2_library(stored)
+            else:
+                return stored
+            known_ids = {entry.entry_id for entry in entries}
+            displays = migrated.get("displays")
+            if isinstance(displays, dict):
+                for display in displays.values():
+                    if not isinstance(display, dict):
+                        continue
+                    panel_entry_id = display.get("panel_entry_id")
+                    if (
+                        isinstance(panel_entry_id, str)
+                        and panel_entry_id not in known_ids
+                    ):
+                        display["panel_entry_id"] = None
+            await self.library_store.async_save(migrated)
+            _LOGGER.info(
+                "Migrated the shared screen library to schema %s",
+                const.LIBRARY_SCHEMA_VERSION,
+            )
+            return migrated
 
         documents: dict[str, dict[str, Any] | None] = {}
         for entry in entries:
@@ -799,6 +845,10 @@ class SessionManager:
                     "pushed": pushed,
                     "revision": applied["revision"],
                 }
+                # Keep the runtime even when the panel is offline or its
+                # registry does not match; sends are gated, and the state
+                # (dismissals, held activations) must survive until it returns.
+                self._configure_dynamics(entry, saved)
             elif entry.entry_id in previously_assigned:
                 # Explicitly unassigned: return the panel to its compiled UI.
                 pushed = await self.async_reset_layout(entry)
@@ -808,7 +858,11 @@ class SessionManager:
                         entry.entry_id
                     ),
                 }
-            # A panel that was never assigned is left untouched.
+                self.unload_dynamics(entry.entry_id)
+            else:
+                # A panel that was never assigned is left untouched, but any
+                # stale runtime from an earlier assignment must stop.
+                self.unload_dynamics(entry.entry_id)
 
         return await self._async_library_result(entries, saved, results)
 
@@ -1041,6 +1095,14 @@ class SessionManager:
                 entities,
                 functools.partial(self._handle_card_entity_change, entry.entry_id),
             )
+        if any(card.component == "media_card" for card in configs):
+            # Media position advances without an entity state change; tick
+            # only while something is playing (the callback filters).
+            self._media_clock_unsub[entry.entry_id] = async_track_time_interval(
+                self.hass,
+                functools.partial(self._tick_media_cards, entry),
+                dt.timedelta(seconds=1),
+            )
         self._send_card_snapshot(entry)
 
     def unload_cards(self, entry_id: str) -> None:
@@ -1048,6 +1110,9 @@ class SessionManager:
         unsubscribe = self._card_unsub.pop(entry_id, None)
         if unsubscribe is not None:
             unsubscribe()
+        media_clock = self._media_clock_unsub.pop(entry_id, None)
+        if media_clock is not None:
+            media_clock()
         self._card_configs.pop(entry_id, None)
 
     def configure_header(
@@ -1159,6 +1224,173 @@ class SessionManager:
             unsubscribe()
         self._service_locks.pop(entry_id, None)
         self._service_last_notifications.pop(entry_id, None)
+
+    # -- dynamic screen modes -------------------------------------------
+
+    @staticmethod
+    def _dynamics_signature(
+        library_document: dict[str, Any],
+        display_id: str,
+    ) -> str:
+        """The parts of a display's screens that affect the runtime.
+
+        Card titles and other live metadata do not matter; ids, base rects,
+        modes, and rules do. A save that leaves this slice unchanged keeps the
+        existing controller, so dismissals and transient activations survive.
+        """
+        screens = library.display_screens(library_document, display_id)
+        relevant: dict[str, Any] = {}
+        for screen_id, screen in screens.items():
+            instances = screen.get("instances")
+            relevant[screen_id] = {
+                "instances": [
+                    {
+                        key: instance.get(key)
+                        for key in ("id", "component", "x", "y", "w", "h")
+                    }
+                    for instance in (instances if isinstance(instances, list) else [])
+                    if isinstance(instance, dict)
+                ],
+                "modes": screen.get("modes"),
+                "rules": screen.get("rules"),
+            }
+        return f"{display_id}:{json.dumps(relevant, sort_keys=True, default=str)}"
+
+    def _configure_dynamics(
+        self,
+        entry: ConfigEntry,
+        library_document: dict[str, Any],
+    ) -> None:
+        """(Re)build the rule runtime for a panel from the shared library.
+
+        The controller survives reconnects and library saves that do not
+        change its display slice; it is only rebuilt when the cards, modes,
+        or rules actually changed.
+        """
+        found = self._display_for_entry(library_document, entry.entry_id)
+        if found is None:
+            self.unload_dynamics(entry.entry_id)
+            return
+        display_id, _display = found
+        signature = self._dynamics_signature(library_document, display_id)
+        existing = self._dynamics.get(entry.entry_id)
+        revision = library_document.get("revision")
+        if not isinstance(revision, int) or isinstance(revision, bool):
+            revision = 0
+        if (
+            existing is not None
+            and self._dynamics_signatures.get(entry.entry_id) == signature
+        ):
+            # Re-send the current active modes to the freshly bootstrapped
+            # panel without losing suppression or transient activations.
+            existing.resend(revision)
+            return
+
+        previous_active = existing.active_modes() if existing is not None else {}
+        previous_snapshot = existing.snapshot() if existing is not None else None
+        self.unload_dynamics(entry.entry_id)
+        screens = library.display_screens(library_document, display_id)
+        controller = dynamics.DynamicsController(
+            self.hass,
+            entry.entry_id,
+            screens,
+            revision,
+            functools.partial(self._send_presentation, entry.entry_id),
+            display_id=display_id,
+        )
+        self._dynamics[entry.entry_id] = controller
+        self._dynamics_signatures[entry.entry_id] = signature
+        controller.start(previous_snapshot)
+
+        # A mode removed or changed while it was active must be reset on the
+        # panel, otherwise the last animated rects can stay on the glass.
+        current = controller.active_modes()
+        stale = {
+            screen_id: {
+                "mode": "default",
+                "transition_ms": const.DEFAULT_MODE_TRANSITION_MS,
+                "cards": [],
+            }
+            for screen_id in previous_active
+            if screen_id not in current
+        }
+        if stale:
+            self._send_presentation(
+                entry.entry_id,
+                {
+                    "type": const.TYPE_PRESENTATION,
+                    "revision": revision,
+                    "presentations": stale,
+                },
+            )
+
+    def unload_dynamics(self, entry_id: str) -> None:
+        """Stop a panel's dynamics runtime and forget its active modes."""
+        self._dynamics_signatures.pop(entry_id, None)
+        controller = self._dynamics.pop(entry_id, None)
+        if controller is not None:
+            controller.stop()
+
+    def _send_presentation(self, entry_id: str, payload: dict[str, Any]) -> None:
+        """Send a presentation to whichever session is live for the entry."""
+        session = self.session_for_entry(entry_id)
+        if session is not None and self._registry_matches(session):
+            session.connection.send_message(payload)
+
+    def dynamics_state(self) -> dict[str, dict[str, str]]:
+        """The active mode per screen for every running dynamics runtime."""
+        return {
+            entry_id: controller.active_modes()
+            for entry_id, controller in self._dynamics.items()
+        }
+
+    async def async_test_mode(
+        self,
+        entry: ConfigEntry,
+        screen: str,
+        mode: str,
+        hold: int = 0,
+    ) -> dict[str, Any]:
+        """Preview a mode on a live panel through a synthetic manual rule."""
+        if self.session_for_entry(entry.entry_id) is None:
+            raise layout.LayoutError("The panel is not connected")
+
+        library_document = await self._async_ensure_library()
+        found = self._display_for_entry(library_document, entry.entry_id)
+        if found is None:
+            raise layout.LayoutError("The panel has no assigned display")
+        display_id, _display = found
+        screens = library.display_screens(library_document, display_id)
+        screen_object = screens.get(screen)
+        if not isinstance(screen_object, dict):
+            raise layout.LayoutError(
+                f"Screen {screen!r} is not reachable on this display"
+            )
+        modes = screen_object.get("modes")
+        if not isinstance(modes, dict) or mode not in modes:
+            raise layout.LayoutError(f"Screen {screen!r} has no mode {mode!r}")
+
+        controller = self._dynamics.get(entry.entry_id)
+        if controller is None:
+            self._configure_dynamics(entry, library_document)
+            controller = self._dynamics.get(entry.entry_id)
+        if controller is None:
+            raise layout.LayoutError("The panel has no dynamics runtime")
+
+        pushed = controller.activate_test(screen, mode, hold)
+        return {"pushed": pushed, "screen": screen, "mode": mode}
+
+    def handle_dynamics_dismiss(
+        self,
+        entry: ConfigEntry,
+        screen: str,
+        mode: str,
+    ) -> bool:
+        """Dismiss a dismissible rule the panel is showing."""
+        controller = self._dynamics.get(entry.entry_id)
+        if controller is None:
+            return False
+        return controller.dismiss(screen, mode)
 
     async def _poll_services(self, entry: ConfigEntry) -> None:
         """Fetch both service snapshots and push them to a live panel."""
@@ -1319,6 +1551,29 @@ class SessionManager:
             entry,
             state.cards_payload(self.hass, entry, configs),
         )
+
+    @callback
+    def _tick_media_cards(
+        self,
+        entry: ConfigEntry,
+        _now: dt.datetime | None = None,
+    ) -> None:
+        """Push live progress for media cards that are currently playing."""
+        session = self.session_for_entry(entry.entry_id)
+        if session is None:
+            return
+        playing: list[cards.CardConfig] = []
+        for card in self._card_configs.get(entry.entry_id, {}).values():
+            if card.component != "media_card" or card.entity is None:
+                continue
+            media_state = self.hass.states.get(card.entity)
+            if media_state is not None and media_state.state == "playing":
+                playing.append(card)
+        if playing:
+            self._send_cards(
+                session.entry,
+                state.cards_payload(self.hass, session.entry, playing),
+            )
 
     @callback
     def _handle_card_entity_change(self, entry_id: str, event: Any) -> None:
@@ -1570,6 +1825,11 @@ class SessionManager:
             self.unload_cards(entry.entry_id)
         self.configure_header(entry, document)
         self.configure_services(entry)
+        if bootstrapped and not await self.layout_store.async_is_reset(entry.entry_id):
+            library_document = await self._async_ensure_library()
+            self._configure_dynamics(entry, library_document)
+        else:
+            self.unload_dynamics(entry.entry_id)
         self._notify_layout_updated(entry.entry_id)
 
     async def handle_status(
@@ -1643,6 +1903,9 @@ class SessionManager:
             self.unload_cards(entry_id)
             self.unload_header(entry_id)
             self.unload_services(entry_id)
+            # Keep the dynamics runtime: rule state (dismissals, timed
+            # activations) must survive a reconnect. Its send callback is a
+            # no-op while no session is live, and hello re-sends the snapshot.
             # Entities go unavailable; they keep their last known state.
             async_dispatcher_send(self.hass, relay_signal(entry_id))
             self._notify_layout_updated(entry_id)
@@ -1655,3 +1918,4 @@ class SessionManager:
         self.unload_cards(entry.entry_id)
         self.unload_header(entry.entry_id)
         self.unload_services(entry.entry_id)
+        self.unload_dynamics(entry.entry_id)

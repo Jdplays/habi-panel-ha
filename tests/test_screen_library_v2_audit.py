@@ -67,7 +67,7 @@ def _library(
     if screens is None:
         screens = [_global("home")]
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "revision": revision,
         "screens": screens,
         "displays": displays or {},
@@ -185,7 +185,7 @@ def test_v1_migration_is_collision_safe_and_preserves_composition() -> None:
         {"entry-a": "Living Room", "entry-b": "Living Room"},
     )
 
-    assert migrated["schema_version"] == 2
+    assert migrated["schema_version"] == 3
     assert migrated["revision"] == 7
     # Design-only screens survive; every screen was shared in v1.
     assert [screen["id"] for screen in migrated["screens"]] == [

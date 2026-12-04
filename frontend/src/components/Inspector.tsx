@@ -5,12 +5,26 @@ import {
   CARD_ENTITY_DOMAINS,
   CARD_TITLES,
   CHROME_HEADER_WIDGETS,
+  DEFAULT_MODE_TRANSITION_MS,
+  MAX_EVENT_TYPE,
+  MAX_MODE_ID,
+  MAX_MODE_TRANSITION_MS,
+  MAX_RULE_HOLD,
+  MAX_RULE_PRIORITY,
+  MAX_SCREEN_MODES,
+  MAX_SCREEN_RULES,
+  MIN_MODE_TRANSITION_MS,
+  WEEKDAYS,
   componentMap,
   componentSupportsEntity,
   entityDomain,
   maxLibraryScreens,
+  modeCardRect,
   navTargetAllowed,
+  ruleSummary,
+  sanitizeModeId,
   sanitizeScreenId,
+  uniqueModeId,
 } from "../model";
 import type {
   BindingType,
@@ -21,10 +35,12 @@ import type {
   DisplayConfig,
   DraftInstance,
   DraftScreen,
+  DynamicRule,
   EntityInfo,
   Rect,
   Registry,
   ScreenChrome,
+  Trigger,
 } from "../types";
 import { ScopeBadge } from "./Badges";
 
@@ -43,6 +59,22 @@ interface InspectorProps {
   overlaps: boolean;
   usageDisplayIds: string[];
   relayEntities: Array<string | null>;
+  mode: string | null;
+  onSelectMode: (id: string | null) => void;
+  onAddMode: (id?: string) => void;
+  onDuplicateMode: (id: string) => void;
+  onDeleteMode: (id: string) => void;
+  onModeTransition: (id: string, ms: number) => void;
+  onAddRule: (modeId: string) => void;
+  onUpdateRule: (ruleId: string, patch: Partial<DynamicRule>) => void;
+  onDeleteRule: (ruleId: string) => void;
+  onSimulateRule: (rule: DynamicRule) => void;
+  onTestMode: (modeId: string) => void;
+  panelName?: string;
+  panelOnline: boolean;
+  testingMode: string | null;
+  onSetModeVisibility: (key: string, visible: boolean) => void;
+  onResetModeCard: (key: string) => void;
   onUpdate: (key: string, rect: Rect) => void;
   onCardChange: (key: string, patch: Partial<DraftInstance>) => void;
   onBinding: (key: string, slot: string, subject: string | null) => void;
@@ -83,6 +115,22 @@ export function Inspector({
   overlaps,
   usageDisplayIds,
   relayEntities,
+  mode,
+  onSelectMode,
+  onAddMode,
+  onDuplicateMode,
+  onDeleteMode,
+  onModeTransition,
+  onAddRule,
+  onUpdateRule,
+  onDeleteRule,
+  onSimulateRule,
+  onTestMode,
+  panelName,
+  panelOnline,
+  testingMode,
+  onSetModeVisibility,
+  onResetModeCard,
   onUpdate,
   onCardChange,
   onBinding,
@@ -213,6 +261,28 @@ export function Inspector({
           screen={screen}
           onScreenChromeChange={onScreenChromeChange}
         />
+        <ScreenModesSettings
+          screen={screen}
+          mode={mode}
+          onSelectMode={onSelectMode}
+          onAddMode={onAddMode}
+          onDuplicateMode={onDuplicateMode}
+          onDeleteMode={onDeleteMode}
+          onModeTransition={onModeTransition}
+        />
+        <ScreenRulesSettings
+          screen={screen}
+          displays={displays}
+          entities={entities}
+          panelName={panelName}
+          panelOnline={panelOnline}
+          testingMode={testingMode}
+          onAddRule={onAddRule}
+          onUpdateRule={onUpdateRule}
+          onDeleteRule={onDeleteRule}
+          onSimulateRule={onSimulateRule}
+          onTestMode={onTestMode}
+        />
         <div className="hp-card">
           <h3>Getting started</h3>
           <p className="hp-hint" style={{ marginTop: 0 }}>
@@ -228,12 +298,18 @@ export function Inspector({
     );
   }
 
-  const rect: Rect = {
+  const baseRect: Rect = {
     x: instance.x ?? 0,
     y: instance.y ?? 0,
     w: instance.w ?? 0,
     h: instance.h ?? 0,
   };
+  const modeEntry = mode ? screen.modes?.[mode] : undefined;
+  const modeOverride =
+    modeEntry && instance.id ? modeEntry.cards[instance.id] : undefined;
+  const rect: Rect = mode
+    ? modeCardRect(instance, modeOverride)
+    : baseRect;
   const min = component.min_size;
   const max = component.max_size;
   const supportsEntity = componentSupportsEntity(component.name);
@@ -704,6 +780,60 @@ export function Inspector({
         </div>
       </div>
 
+      {mode ? (
+        <div className="hp-card">
+          <div className="hp-instance-title">
+            <ha-icon icon="mdi:animation-outline" />
+            <div>
+              <strong>This mode</strong>
+              <div className="hp-hint">Editing “{mode}”</div>
+            </div>
+          </div>
+          <div className="hp-mode-compare">
+            <div>
+              <span>Base</span>
+              <strong>{formatRect(baseRect)}</strong>
+            </div>
+            <div>
+              <span>Here</span>
+              <strong>
+                {modeOverride
+                  ? formatRect(modeCardRect(instance, modeOverride))
+                  : "Base position"}
+              </strong>
+            </div>
+          </div>
+          <label className="hp-check">
+            <input
+              type="checkbox"
+              checked={modeOverride?.visible !== false}
+              onChange={(event) =>
+                onSetModeVisibility(instance.key, event.target.checked)
+              }
+            />
+            Show in this mode
+          </label>
+          <div className="hp-hint">
+            Unchecking hides this card while the mode is active. Hidden cards
+            cannot be dragged or resized; showing one restores its base
+            position in the mode.
+          </div>
+          <div className="hp-button-row" style={{ marginTop: 10 }}>
+            <button
+              className="hp-button small"
+              onClick={() => onResetModeCard(instance.key)}
+              disabled={!modeOverride}
+            >
+              Reset to base position
+            </button>
+          </div>
+          <div className="hp-hint" style={{ marginTop: 8 }}>
+            Dragging or resizing writes only to this mode; the base layout is
+            unchanged.
+          </div>
+        </div>
+      ) : null}
+
       {instance.entity || isRelay ? null : (
         <div className="hp-card">
           <h3>Bindings</h3>
@@ -873,6 +1003,820 @@ function EntityPicker({
             ))
           )}
         </div>
+      ) : null}
+    </div>
+  );
+}
+
+function formatRect(rect: Rect): string {
+  return `${rect.x}, ${rect.y} · ${rect.w}×${rect.h}`;
+}
+
+function ScreenModesSettings({
+  screen,
+  mode,
+  onSelectMode,
+  onAddMode,
+  onDuplicateMode,
+  onDeleteMode,
+  onModeTransition,
+}: {
+  screen: DraftScreen;
+  mode: string | null;
+  onSelectMode: (id: string | null) => void;
+  onAddMode: (id?: string) => void;
+  onDuplicateMode: (id: string) => void;
+  onDeleteMode: (id: string) => void;
+  onModeTransition: (id: string, ms: number) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  useEffect(() => {
+    setDraft("");
+  }, [screen.key]);
+  const modes = screen.modes ?? {};
+  const entries = Object.entries(modes);
+  const suggestion = uniqueModeId(screen, "mode");
+  const requested = draft ? sanitizeModeId(draft) : suggestion;
+  const selected = mode ? modes[mode] : undefined;
+  const problem =
+    entries.length >= MAX_SCREEN_MODES
+      ? `A screen can have at most ${MAX_SCREEN_MODES} modes.`
+      : requested === "default"
+        ? "“default” is reserved for the base layout."
+        : modes[requested]
+          ? `Mode “${requested}” already exists.`
+          : null;
+  const add = () => {
+    if (problem) {
+      return;
+    }
+    onAddMode(requested);
+    setDraft("");
+  };
+
+  return (
+    <div className="hp-card">
+      <div className="hp-instance-title">
+        <ha-icon icon="mdi:animation-outline" />
+        <div>
+          <strong>Modes</strong>
+          <div className="hp-hint">
+            Named layouts that switch at runtime
+          </div>
+        </div>
+      </div>
+      {entries.length === 0 ? (
+        <p className="hp-hint" style={{ marginTop: 0 }}>
+          No modes yet. A mode copies the current card positions so you can
+          rearrange them for a state such as “media playing”.
+        </p>
+      ) : (
+        <div className="hp-mode-list">
+          {entries.map(([id, value]) => {
+            const count = Object.keys(value.cards ?? {}).length;
+            const active = mode === id;
+            return (
+              <div
+                className={`hp-mode-row ${active ? "active" : ""}`}
+                key={id}
+              >
+                <div className="hp-mode-row-main">
+                  <div className="hp-mode-row-title">
+                    <strong>{id}</strong>
+                    {active ? (
+                      <span className="hp-mode-active-badge">Editing</span>
+                    ) : null}
+                  </div>
+                  <span className="hp-mode-meta">
+                    {count} card{count === 1 ? "" : "s"} ·{" "}
+                    {value.transition_ms ?? DEFAULT_MODE_TRANSITION_MS} ms
+                  </span>
+                </div>
+                <div className="hp-mode-actions">
+                  <button
+                    className="hp-button small ghost"
+                    onClick={() => onSelectMode(id)}
+                    disabled={active}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    className="hp-button small ghost"
+                    onClick={() => onDuplicateMode(id)}
+                    disabled={entries.length >= MAX_SCREEN_MODES}
+                  >
+                    Duplicate
+                  </button>
+                  <button
+                    className="hp-button small danger"
+                    onClick={() => onDeleteMode(id)}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {mode && selected ? (
+        <>
+          <div className="hp-divider" />
+          <div className="hp-mode-editing">
+            <span>
+              Editing <strong>{mode}</strong>
+            </span>
+            <button
+              className="hp-button small ghost"
+              onClick={() => onSelectMode(null)}
+            >
+              Back to base layout
+            </button>
+          </div>
+          <div className="hp-field" style={{ marginTop: 10 }}>
+            <label htmlFor="hp-mode-transition">
+              Transition ({selected.transition_ms ??
+                DEFAULT_MODE_TRANSITION_MS}{" "}
+              ms)
+            </label>
+            <div className="hp-timeout-row">
+              <input
+                id="hp-mode-transition"
+                type="range"
+                min={MIN_MODE_TRANSITION_MS}
+                max={MAX_MODE_TRANSITION_MS}
+                step={50}
+                value={
+                  selected.transition_ms ?? DEFAULT_MODE_TRANSITION_MS
+                }
+                onChange={(event) =>
+                  onModeTransition(mode, Number(event.target.value))
+                }
+              />
+              <span className="hp-hint">
+                {MIN_MODE_TRANSITION_MS}–{MAX_MODE_TRANSITION_MS} ms
+              </span>
+            </div>
+          </div>
+        </>
+      ) : null}
+
+      <div className="hp-divider" />
+      <div className="hp-field">
+        <label htmlFor="hp-mode-new">Add mode</label>
+        <div className="hp-mode-add">
+          <input
+            id="hp-mode-new"
+            className="hp-input"
+            value={draft}
+            maxLength={MAX_MODE_ID}
+            placeholder={suggestion}
+            onChange={(event) =>
+              setDraft(sanitizeModeId(event.target.value))
+            }
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                add();
+              }
+            }}
+          />
+          <button
+            className="hp-button small"
+            onClick={add}
+            disabled={Boolean(problem)}
+          >
+            Add mode
+          </button>
+        </div>
+        {problem ? (
+          <div className="hp-mode-error">{problem}</div>
+        ) : (
+          <div className="hp-hint">
+            Uses “{requested}”. Lowercase letters, digits and underscores only;
+            “default” is reserved.
+          </div>
+        )}
+      </div>
+      <div className="hp-hint" style={{ marginTop: 8 }}>
+        Modes live in the library only, up to {MAX_SCREEN_MODES} per screen.
+        Use the Rules card below to choose a mode at runtime; the panel never
+        receives the mode table.
+      </div>
+    </div>
+  );
+}
+
+function RuleTriggerFields({
+  rule,
+  entities,
+  onTrigger,
+}: {
+  rule: DynamicRule;
+  entities: EntityInfo[];
+  onTrigger: (when: Trigger) => void;
+}) {
+  const when = rule.when;
+  switch (when.type) {
+    case "state":
+      return (
+        <div className="hp-trigger-grid">
+          <div className="hp-field">
+            <label>Entity</label>
+            <EntityPicker
+              entities={entities}
+              value={when.entity}
+              onChange={(entity) =>
+                onTrigger({ ...when, entity })
+              }
+              allowEmpty
+              emptyLabel="Choose an entity"
+              placeholder="Search entities…"
+              ariaLabel="Trigger entity"
+            />
+          </div>
+          <div className="hp-field">
+            <label>To</label>
+            <input
+              className="hp-input"
+              value={Array.isArray(when.to) ? when.to.join(", ") : when.to}
+              placeholder="on"
+              onChange={(event) => {
+                const parts = event.target.value
+                  .split(",")
+                  .map((value) => value.trim())
+                  .filter(Boolean);
+                onTrigger({
+                  ...when,
+                  to: parts.length > 1 ? parts : (parts[0] ?? ""),
+                });
+              }}
+            />
+            <div className="hp-hint">Comma-separate to match several states.</div>
+          </div>
+          <div className="hp-field">
+            <label>From (optional)</label>
+            <input
+              className="hp-input"
+              value={when.from ?? ""}
+              placeholder="Any state"
+              onChange={(event) =>
+                onTrigger({ ...when, from: event.target.value || undefined })
+              }
+            />
+          </div>
+          <div className="hp-field">
+            <label>For (seconds)</label>
+            <input
+              className="hp-input"
+              type="number"
+              min={0}
+              step={1}
+              value={when.for ?? ""}
+              placeholder="0"
+              onChange={(event) => {
+                const value =
+                  event.target.value === ""
+                    ? undefined
+                    : Math.max(0, Number(event.target.value));
+                onTrigger({ ...when, for: value });
+              }}
+            />
+          </div>
+        </div>
+      );
+    case "numeric":
+      return (
+        <div className="hp-trigger-grid">
+          <div className="hp-field">
+            <label>Entity</label>
+            <EntityPicker
+              entities={entities}
+              value={when.entity}
+              onChange={(entity) =>
+                onTrigger({ ...when, entity })
+              }
+              allowEmpty
+              emptyLabel="Choose an entity"
+              placeholder="Search entities…"
+              ariaLabel="Trigger entity"
+            />
+          </div>
+          <div className="hp-field">
+            <label>Above</label>
+            <input
+              className="hp-input"
+              type="number"
+              step="any"
+              value={when.above ?? ""}
+              placeholder="—"
+              onChange={(event) => {
+                const value =
+                  event.target.value === ""
+                    ? undefined
+                    : Number(event.target.value);
+                onTrigger({ ...when, above: value });
+              }}
+            />
+          </div>
+          <div className="hp-field">
+            <label>Below</label>
+            <input
+              className="hp-input"
+              type="number"
+              step="any"
+              value={when.below ?? ""}
+              placeholder="—"
+              onChange={(event) => {
+                const value =
+                  event.target.value === ""
+                    ? undefined
+                    : Number(event.target.value);
+                onTrigger({ ...when, below: value });
+              }}
+            />
+          </div>
+          <div className="hp-field">
+            <label>For (seconds)</label>
+            <input
+              className="hp-input"
+              type="number"
+              min={0}
+              step={1}
+              value={when.for ?? ""}
+              placeholder="0"
+              onChange={(event) => {
+                const value =
+                  event.target.value === ""
+                    ? undefined
+                    : Math.max(0, Number(event.target.value));
+                onTrigger({ ...when, for: value });
+              }}
+            />
+          </div>
+        </div>
+      );
+    case "time":
+      return (
+        <div className="hp-trigger-grid">
+          <div className="hp-field">
+            <label>At</label>
+            <input
+              className="hp-input"
+              type="time"
+              value={when.at}
+              onChange={(event) =>
+                onTrigger({ ...when, at: event.target.value })
+              }
+            />
+          </div>
+          <div className="hp-field hp-field-wide">
+            <label>Days (none = every day)</label>
+            <div className="hp-day-chips">
+              {WEEKDAYS.map((day) => {
+                const active = when.days?.includes(day) ?? false;
+                return (
+                  <button
+                    type="button"
+                    key={day}
+                    className={`hp-day-chip ${active ? "active" : ""}`}
+                    aria-pressed={active}
+                    onClick={() => {
+                      const current = when.days ?? [];
+                      const days = active
+                        ? current.filter((value) => value !== day)
+                        : [...current, day];
+                      onTrigger({
+                        ...when,
+                        days: days.length > 0 ? days : undefined,
+                      });
+                    }}
+                  >
+                    {day}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      );
+    case "event":
+      return (
+        <div className="hp-trigger-grid">
+          <div className="hp-field hp-field-wide">
+            <label>Event type</label>
+            <input
+              className="hp-input"
+              maxLength={MAX_EVENT_TYPE}
+              value={when.event}
+              placeholder="my_event"
+              onChange={(event) =>
+                onTrigger({ ...when, event: event.target.value })
+              }
+            />
+            <div className="hp-hint">
+              A Home Assistant bus event type, up to {MAX_EVENT_TYPE}{" "}
+              characters.
+            </div>
+          </div>
+        </div>
+      );
+    default:
+      return (
+        <div className="hp-hint">
+          This manual rule has no automatic trigger. Recreate it with a state,
+          numeric, time, or event trigger to make it run on its own.
+        </div>
+      );
+  }
+}
+
+function RuleEditor({
+  rule,
+  screen,
+  displays,
+  entities,
+  onUpdate,
+  onDone,
+}: {
+  rule: DynamicRule;
+  screen: DraftScreen;
+  displays: Record<string, DisplayConfig>;
+  entities: EntityInfo[];
+  onUpdate: (patch: Partial<DynamicRule>) => void;
+  onDone: () => void;
+}) {
+  const modes = Object.keys(screen.modes ?? {});
+  const when = rule.when;
+  const displayList = useMemo(
+    () =>
+      Object.values(displays).sort((a, b) => a.name.localeCompare(b.name)),
+    [displays],
+  );
+  const patchTrigger = (next: Trigger) => onUpdate({ when: next });
+  const setTriggerType = (type: Trigger["type"]) => {
+    let next: Trigger;
+    switch (type) {
+      case "numeric":
+        next = { type: "numeric", entity: "" };
+        break;
+      case "time":
+        next = { type: "time", at: "07:30" };
+        break;
+      case "event":
+        next = { type: "event", event: "" };
+        break;
+      case "manual":
+        next = { type: "manual" };
+        break;
+      default:
+        next = { type: "state", entity: "", to: "on" };
+    }
+    onUpdate({ when: next });
+  };
+  const toggleDisplay = (displayId: string) => {
+    const current = rule.displays ?? [];
+    const displaysNext = current.includes(displayId)
+      ? current.filter((id) => id !== displayId)
+      : [...current, displayId];
+    onUpdate({ displays: displaysNext.length > 0 ? displaysNext : undefined });
+  };
+  const triggerType = when.type;
+
+  return (
+    <div className="hp-rule-editor">
+      <div className="hp-field">
+        <label>Mode</label>
+        <select
+          className="hp-select"
+          value={rule.mode}
+          onChange={(event) => onUpdate({ mode: event.target.value })}
+        >
+          {modes.map((id) => (
+            <option value={id} key={id}>
+              {id}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="hp-field" style={{ marginTop: 8 }}>
+        <label>Trigger</label>
+        <select
+          className="hp-select"
+          value={triggerType}
+          disabled={triggerType === "manual"}
+          onChange={(event) =>
+            setTriggerType(event.target.value as Trigger["type"])
+          }
+        >
+          {triggerType === "manual" ? (
+            <option value="manual">Manual (no automatic trigger)</option>
+          ) : null}
+          <option value="state">State</option>
+          <option value="numeric">Numeric</option>
+          <option value="time">Time</option>
+          <option value="event">Event</option>
+        </select>
+      </div>
+      <div style={{ marginTop: 8 }}>
+        <RuleTriggerFields
+          rule={rule}
+          entities={entities}
+          onTrigger={patchTrigger}
+        />
+      </div>
+      <div className="hp-trigger-grid" style={{ marginTop: 8 }}>
+        <div className="hp-field">
+          <label>Priority (0–{MAX_RULE_PRIORITY})</label>
+          <input
+            className="hp-input"
+            type="number"
+            min={0}
+            max={MAX_RULE_PRIORITY}
+            step={1}
+            value={rule.priority ?? 0}
+            onChange={(event) =>
+              onUpdate({ priority: Number(event.target.value) })
+            }
+          />
+        </div>
+        <div className="hp-field">
+          <label>Hold (seconds)</label>
+          <input
+            className="hp-input"
+            type="number"
+            min={0}
+            max={MAX_RULE_HOLD}
+            step={1}
+            value={rule.hold ?? 0}
+            onChange={(event) => onUpdate({ hold: Number(event.target.value) })}
+          />
+        </div>
+      </div>
+      <div className="hp-hint">
+        0 means level-triggered for state/numeric rules and until dismissed or
+        superseded for time/event rules.
+      </div>
+      <label className="hp-check">
+        <input
+          type="checkbox"
+          checked={rule.navigate === true}
+          onChange={(event) => onUpdate({ navigate: event.target.checked })}
+        />
+        Switch to this screen when the rule fires
+      </label>
+      <label className="hp-check">
+        <input
+          type="checkbox"
+          checked={rule.dismissible === true}
+          onChange={(event) => onUpdate({ dismissible: event.target.checked })}
+        />
+        Let the panel dismiss this rule
+      </label>
+      <div className="hp-field" style={{ marginTop: 10 }}>
+        <label>Display scope (none = every display)</label>
+        <div className="hp-scope-list">
+          {displayList.length === 0 ? (
+            <div className="hp-hint">No displays yet.</div>
+          ) : (
+            displayList.map((display) => (
+              <label className="hp-check" key={display.id}>
+                <input
+                  type="checkbox"
+                  checked={rule.displays?.includes(display.id) ?? false}
+                  onChange={() => toggleDisplay(display.id)}
+                />
+                {display.name}
+              </label>
+            ))
+          )}
+        </div>
+      </div>
+      <div className="hp-hint" style={{ marginTop: 8 }}>
+        A rule only reaches the panel when its mode is published. State and
+        numeric rules re-evaluate continuously; time and event rules fire once.
+      </div>
+      <div className="hp-button-row" style={{ marginTop: 10 }}>
+        <button className="hp-button small" onClick={onDone}>
+          Done editing
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ScreenRulesSettings({
+  screen,
+  displays,
+  entities,
+  panelName,
+  panelOnline,
+  testingMode,
+  onAddRule,
+  onUpdateRule,
+  onDeleteRule,
+  onSimulateRule,
+  onTestMode,
+}: {
+  screen: DraftScreen;
+  displays: Record<string, DisplayConfig>;
+  entities: EntityInfo[];
+  panelName?: string;
+  panelOnline: boolean;
+  testingMode: string | null;
+  onAddRule: (modeId: string) => void;
+  onUpdateRule: (ruleId: string, patch: Partial<DynamicRule>) => void;
+  onDeleteRule: (ruleId: string) => void;
+  onSimulateRule: (rule: DynamicRule) => void;
+  onTestMode: (modeId: string) => void;
+}) {
+  const modes = screen.modes ?? {};
+  const modeIds = useMemo(() => Object.keys(modes), [modes]);
+  const rules = screen.rules ?? [];
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [newMode, setNewMode] = useState("");
+  const [pendingAdd, setPendingAdd] = useState(false);
+
+  useEffect(() => {
+    setSelectedId(null);
+    setNewMode("");
+    setPendingAdd(false);
+  }, [screen.key]);
+
+  useEffect(() => {
+    if (!pendingAdd) {
+      return;
+    }
+    // The rule App just created is the one not previously in the list.
+    const fresh = rules[rules.length - 1];
+    if (fresh) {
+      setSelectedId(fresh.id);
+      setPendingAdd(false);
+    }
+  }, [rules, pendingAdd]);
+
+  useEffect(() => {
+    if (!modeIds.includes(newMode)) {
+      setNewMode(modeIds[0] ?? "");
+    }
+  }, [modeIds, newMode]);
+
+  useEffect(() => {
+    if (selectedId && !rules.some((rule) => rule.id === selectedId)) {
+      setSelectedId(null);
+    }
+  }, [rules, selectedId]);
+
+  const selected = selectedId
+    ? (rules.find((rule) => rule.id === selectedId) ?? null)
+    : null;
+  const full = rules.length >= MAX_SCREEN_RULES;
+  const canTest = panelOnline && Boolean(panelName);
+  const testHint = panelName
+    ? panelOnline
+      ? `Preview this mode on ${panelName} for 10 seconds.`
+      : `${panelName} is offline; reconnect it to test on the panel.`
+    : "Assign a panel to this display to test a mode on hardware.";
+
+  return (
+    <div className="hp-card">
+      <div className="hp-instance-title">
+        <ha-icon icon="mdi:source-branch" />
+        <div>
+          <strong>Rules</strong>
+          <div className="hp-hint">Pick a mode from a trigger</div>
+        </div>
+      </div>
+      {modeIds.length === 0 ? (
+        <p className="hp-hint" style={{ marginTop: 0 }}>
+          Create a mode first; a rule always selects one of this screen's
+          modes.
+        </p>
+      ) : rules.length === 0 ? (
+        <p className="hp-hint" style={{ marginTop: 0 }}>
+          No rules yet. A rule switches to one of this screen&apos;s modes when
+          a state, numeric, time, or event trigger fires.
+        </p>
+      ) : (
+        <div className="hp-rule-list">
+          {rules.map((rule) => {
+            const active = selectedId === rule.id;
+            const testing = testingMode === rule.mode;
+            return (
+              <div
+                className={`hp-rule-row ${active ? "active" : ""}`}
+                key={rule.id}
+              >
+                <div className="hp-rule-row-main">
+                  <div className="hp-rule-row-title">
+                    <strong>{rule.id}</strong>
+                    <span className="hp-rule-mode">→ {rule.mode}</span>
+                  </div>
+                  <span className="hp-rule-summary">{ruleSummary(rule)}</span>
+                  <span className="hp-rule-meta">
+                    priority {rule.priority ?? 0} · hold {rule.hold ?? 0}s ·{" "}
+                    {rule.when.type}
+                  </span>
+                </div>
+                <div className="hp-rule-actions">
+                  <button
+                    type="button"
+                    className="hp-button small ghost"
+                    onClick={() => {
+                      setSelectedId(active ? null : rule.id);
+                    }}
+                    disabled={active}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    className="hp-button small ghost"
+                    onClick={() => onSimulateRule(rule)}
+                    title="Preview this rule's mode in the editor"
+                  >
+                    Simulate
+                  </button>
+                  <button
+                    type="button"
+                    className="hp-button small ghost"
+                    onClick={() => onTestMode(rule.mode)}
+                    disabled={!canTest || Boolean(testingMode)}
+                    title={testHint}
+                  >
+                    {testing ? "Testing…" : "Test on panel"}
+                  </button>
+                  <button
+                    type="button"
+                    className="hp-button small danger"
+                    onClick={() => onDeleteRule(rule.id)}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {modeIds.length > 0 ? (
+        <div className="hp-hint" style={{ marginTop: 6 }}>
+          {testHint}
+        </div>
+      ) : null}
+      <div className="hp-divider" />
+      <div className="hp-mode-add">
+        <select
+          className="hp-select"
+          value={newMode}
+          aria-label="Mode for the new rule"
+          onChange={(event) => {
+            setPendingAdd(false);
+            setNewMode(event.target.value);
+          }}
+          disabled={modeIds.length === 0}
+        >
+          {modeIds.length === 0 ? (
+            <option value="">No modes yet</option>
+          ) : (
+            modeIds.map((id) => (
+              <option value={id} key={id}>
+                {id}
+              </option>
+            ))
+          )}
+        </select>
+        <button
+          className="hp-button small"
+          onClick={() => {
+            setPendingAdd(true);
+            onAddRule(newMode);
+          }}
+          disabled={modeIds.length === 0 || full || !newMode}
+        >
+          Add rule
+        </button>
+      </div>
+      {full ? (
+        <div className="hp-mode-error">
+          A screen can have at most {MAX_SCREEN_RULES} rules.
+        </div>
+      ) : null}
+
+      {selected ? (
+        <>
+          <div className="hp-divider" />
+          <RuleEditor
+            key={selected.id}
+            rule={selected}
+            screen={screen}
+            displays={displays}
+            entities={entities}
+            onUpdate={(patch) => onUpdateRule(selected.id, patch)}
+            onDone={() => setSelectedId(null)}
+          />
+        </>
       ) : null}
     </div>
   );

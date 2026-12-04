@@ -143,6 +143,68 @@ export interface LayoutScreen extends PanelScreen {
   owner_display_id?: string;
   archived?: boolean;
   archived_from?: string;
+  modes?: Record<string, ScreenMode>;
+  rules?: DynamicRule[];
+}
+
+/** One mode's overrides for a screen's cards, keyed by card id. */
+export interface ScreenMode {
+  /** 100–2000 ms; omitted uses the panel default. */
+  transition_ms?: number;
+  cards: Record<string, ModeCardRect>;
+}
+
+export interface ModeCardRect {
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  /** False animates the card out while the mode is active. */
+  visible?: boolean;
+}
+
+export type Trigger =
+  | {
+      type: "state";
+      entity: string;
+      to: string | string[];
+      from?: string;
+      /** Seconds the condition must hold before firing. */
+      for?: number;
+    }
+  | {
+      type: "numeric";
+      entity: string;
+      above?: number;
+      below?: number;
+      for?: number;
+    }
+  | {
+      type: "time";
+      at: string;
+      days?: string[];
+    }
+  | {
+      type: "event";
+      event: string;
+    }
+  | { type: "manual" };
+
+/** A trigger that selects one of its screen's modes. */
+export interface DynamicRule {
+  id: string;
+  mode: string;
+  when: Trigger;
+  /** 0–100; higher wins when several rules are active. */
+  priority?: number;
+  /** Seconds to stay active. For state/numeric, 0 means while the trigger
+   * holds; for time/event/manual, 0 means until dismissed or superseded. */
+  hold?: number;
+  /** Switch to this screen when the rule fires. */
+  navigate?: boolean;
+  dismissible?: boolean;
+  /** Optional display scope; omitted means every display reaching the screen. */
+  displays?: string[];
 }
 
 export interface LayoutDocument {
@@ -154,7 +216,7 @@ export interface LayoutDocument {
   screens: PanelScreen[];
 }
 
-/** The integration's shared screen library and logical displays (schema 2). */
+/** The integration's shared screen library and logical displays (schema 3). */
 export interface LibraryDocument {
   schema_version: number;
   revision: number;
@@ -226,6 +288,8 @@ export interface DraftScreen {
   archived_from?: string;
   instances: DraftInstance[];
   chrome?: ScreenChrome;
+  modes?: Record<string, ScreenMode>;
+  rules?: DynamicRule[];
 }
 
 export type ChromeSlot = "header" | "display";

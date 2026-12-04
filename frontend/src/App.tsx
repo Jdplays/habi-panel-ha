@@ -12,6 +12,7 @@ import {
   saveLibrary,
   subscribeLayout,
   subscribeLibrary,
+  testMode,
 } from "./api";
 import { ScopeBadge } from "./components/Badges";
 import { Canvas } from "./components/Canvas";
@@ -27,26 +28,45 @@ import {
   cloneDraftScreen,
   componentSupportsEntity,
   createBlankScreen,
+  createModeFromBase,
+  createRule as createScreenRule,
   defaultChrome,
   defaultDisplay,
+  deleteMode as removeScreenMode,
+  deleteRule as removeScreenRule,
   displayReachable,
+  duplicateMode as cloneScreenMode,
+  ensureCardId,
   findFreeSpot,
   fromLibrary,
   instanceRect,
   makeInstance,
   maxDisplayScreens,
   maxLibraryScreens,
+  MAX_MODE_TRANSITION_MS,
+  MAX_SCREEN_MODES,
+  MAX_SCREEN_RULES,
+  MIN_MODE_TRANSITION_MS,
+  modeCardRect,
   navTargetAllowed,
   navTargets,
   newCardId,
   overlaps,
   presetFor,
+  pruneDisplayRules,
+  pruneScreenModeCard,
+  resetModeCard,
+  sanitizeModeId,
   screenUsage,
+  setModeRect,
+  setModeVisibility,
   sizeOf,
   toLibrary,
   uid,
   uniqueDisplayId,
+  uniqueModeId,
   uniqueScreenId,
+  updateRule as patchScreenRule,
   validateLibrary,
   type ScreenFilter,
 } from "./model";
@@ -58,6 +78,7 @@ import type {
   DisplayConfig,
   DraftInstance,
   DraftScreen,
+  DynamicRule,
   EntityInfo,
   EntityRegistryEntry,
   Hass,
@@ -170,6 +191,9 @@ export function App({ hass }: { hass?: Hass }) {
     return Math.min(0.9, Math.max(0.5, fitted));
   });
   const [showGrid, setShowGrid] = useState(true);
+  const [activeMode, setActiveMode] = useState<string | null>(null);
+  const [previewMode, setPreviewMode] = useState(false);
+  const [testingMode, setTestingMode] = useState<string | null>(null);
 
   const registryRef = useRef<Registry | null>(null);
   const dirtyRef = useRef(false);
@@ -302,10 +326,24 @@ export function App({ hass }: { hass?: Hass }) {
     registry,
     selectedInstance?.component ?? null,
   );
-  const overlapKeys = useMemo(
-    () => overlaps(activeScreen?.instances ?? []),
-    [activeScreen],
-  );
+  const overlapKeys = useMemo(() => {
+    const instances = activeScreen?.instances ?? [];
+    const mode = activeMode
+      ? activeScreen?.modes?.[activeMode]
+      : undefined;
+    if (!mode) {
+      return overlaps(instances);
+    }
+    const displayed = instances.map((instance) => {
+      const override = instance.id ? mode.cards[instance.id] : undefined;
+      if (override?.visible === false) {
+        // Hidden cards are not part of the visible composition.
+        return { ...instance, w: 0, h: 0 };
+      }
+      return { ...instance, ...modeCardRect(instance, override) };
+    });
+    return overlaps(displayed);
+  }, [activeScreen, activeMode]);
   const usageDisplayIds = activeScreen
     ? (usage.get(activeScreen.id) ?? [])
     : [];
@@ -326,6 +364,21 @@ export function App({ hass }: { hass?: Hass }) {
   useEffect(() => {
     activeScreenIdRef.current = activeScreen?.id ?? null;
   }, [activeScreen?.id]);
+
+  useEffect(() => {
+    setActiveMode(null);
+    setPreviewMode(false);
+  }, [activeScreen?.id]);
+
+  useEffect(() => {
+    if (!activeMode) {
+      return;
+    }
+    if (!activeScreen?.modes?.[activeMode]) {
+      setActiveMode(null);
+      setPreviewMode(false);
+    }
+  }, [activeScreen, activeMode]);
 
   const applyLibraryDocument = useCallback(
     (library: LibraryDocument, nextPanels?: PanelInfo[]) => {
@@ -577,14 +630,304 @@ export function App({ hass }: { hass?: Hass }) {
 
   const updateInstance = useCallback(
     (key: string, rect: Rect) => {
-      mutateActive((screen) => ({
-        ...screen,
-        instances: screen.instances.map((instance) =>
-          instance.key === key ? { ...instance, ...rect } : instance,
-        ),
+      mutateActive((screen) => {
+        if (!activeMode) {
+          return {
+            ...screen,
+            instances: screen.instances.map((instance) =>
+              instance.key === key ? { ...instance, ...rect } : instance,
+            ),
+          };
+        }
+        if (!screen.modes?.[activeMode]) {
+          return screen;
+        }
+        const instances = ensureCardId(screen.instances, key);
+        const cardId = instances.find((instance) => instance.key === key)?.id;
+        if (!cardId) {
+          return screen;
+        }
+        // A full rect replacement also clears a hidden flag: moving a card in
+        // a mode always makes it visible in that mode.
+        return setModeRect(
+          { ...screen, instances },
+          activeMode,
+          cardId,
+          rect,
+        );
+      });
+    },
+    [mutateActive, activeMode],
+  );
+
+  const setMode = useCallback(
+    (id: string | null) => {
+      if (!id) {
+        setActiveMode(null);
+        setPreviewMode(false);
+        return;
+      }
+      const screen = screens.find(
+        (item) => item.key === editor?.screenKey,
+      );
+      if (!screen?.modes?.[id]) {
+        return;
+      }
+      setActiveMode(id);
+      setSelectedChrome(null);
+    },
+    [screens, editor?.screenKey],
+  );
+
+  const addMode = useCallback(
+    (requested?: string) => {
+      const screen = activeScreen;
+      if (!screen) {
+        return;
+      }
+      const modes = screen.modes ?? {};
+      if (Object.keys(modes).length >= MAX_SCREEN_MODES) {
+        setNotice({
+          kind: "warn",
+          text: `A screen can have at most ${MAX_SCREEN_MODES} modes.`,
+        });
+        return;
+      }
+      const wanted = sanitizeModeId(requested ?? "");
+      if (requested && !wanted) {
+        setNotice({
+          kind: "error",
+          text: "Mode ids need at least one letter or digit.",
+        });
+        return;
+      }
+      if (requested && (wanted === "default" || modes[wanted])) {
+        setNotice({
+          kind: "error",
+          text:
+            wanted === "default"
+              ? "“default” is reserved for the base layout."
+              : `Mode “${wanted}” already exists.`,
+        });
+        return;
+      }
+      const id = requested
+        ? wanted
+        : uniqueModeId(screen, "mode");
+      const mode = createModeFromBase(screen, id);
+      if (Object.keys(mode.cards).length === 0) {
+        setNotice({
+          kind: "warn",
+          text: "Add a card and move it once so it has a card id before creating a mode.",
+        });
+        return;
+      }
+      mutateActive((current) => ({
+        ...current,
+        modes: { ...(current.modes ?? {}), [id]: mode },
       }));
+      setActiveMode(id);
+      setPreviewMode(false);
+    },
+    [activeScreen, mutateActive],
+  );
+
+  const duplicateMode = useCallback(
+    (sourceId: string) => {
+      const screen = activeScreen;
+      const source = screen?.modes?.[sourceId];
+      if (!screen || !source) {
+        return;
+      }
+      if (Object.keys(screen.modes ?? {}).length >= MAX_SCREEN_MODES) {
+        setNotice({
+          kind: "warn",
+          text: `A screen can have at most ${MAX_SCREEN_MODES} modes.`,
+        });
+        return;
+      }
+      const id = uniqueModeId(screen, `${sourceId}_copy`);
+      mutateActive((current) => cloneScreenMode(current, sourceId, id));
+      setActiveMode(id);
+      setPreviewMode(false);
+    },
+    [activeScreen, mutateActive],
+  );
+
+  const deleteMode = useCallback(
+    (id: string) => {
+      mutateActive((screen) => removeScreenMode(screen, id));
+      if (activeMode === id) {
+        setActiveMode(null);
+        setPreviewMode(false);
+      }
+    },
+    [mutateActive, activeMode],
+  );
+
+  const setModeTransition = useCallback(
+    (id: string, ms: number) => {
+      const value = clamp(
+        Math.round(ms),
+        MIN_MODE_TRANSITION_MS,
+        MAX_MODE_TRANSITION_MS,
+      );
+      mutateActive((screen) => {
+        const mode = screen.modes?.[id];
+        if (!mode) {
+          return screen;
+        }
+        return {
+          ...screen,
+          modes: {
+            ...screen.modes,
+            [id]: { ...mode, transition_ms: value },
+          },
+        };
+      });
     },
     [mutateActive],
+  );
+
+  const addRule = useCallback(
+    (modeId: string) => {
+      const screen = activeScreen;
+      if (!screen) {
+        return;
+      }
+      if (!screen.modes?.[modeId]) {
+        setNotice({
+          kind: "error",
+          text: "Choose an existing mode before adding a rule.",
+        });
+        return;
+      }
+      if ((screen.rules?.length ?? 0) >= MAX_SCREEN_RULES) {
+        setNotice({
+          kind: "warn",
+          text: `A screen can have at most ${MAX_SCREEN_RULES} rules.`,
+        });
+        return;
+      }
+      const rule = createScreenRule(screen, modeId);
+      mutateActive((current) => ({
+        ...current,
+        rules: [...(current.rules ?? []), rule],
+      }));
+      setNotice({
+        kind: "ok",
+        text: `Added rule “${rule.id}” — pick a trigger entity and states.`,
+      });
+    },
+    [activeScreen, mutateActive],
+  );
+
+  const updateRule = useCallback(
+    (ruleId: string, patch: Partial<DynamicRule>) => {
+      mutateActive((screen) => patchScreenRule(screen, ruleId, patch));
+    },
+    [mutateActive],
+  );
+
+  const deleteRule = useCallback(
+    (ruleId: string) => {
+      mutateActive((screen) => removeScreenRule(screen, ruleId));
+      setNotice({ kind: "ok", text: `Deleted rule “${ruleId}”.` });
+    },
+    [mutateActive],
+  );
+
+  const simulateRule = useCallback(
+    (rule: DynamicRule) => {
+      if (!activeScreen?.modes?.[rule.mode]) {
+        setNotice({
+          kind: "error",
+          text: `Rule “${rule.id}” selects the missing mode “${rule.mode}”.`,
+        });
+        return;
+      }
+      setActiveMode(rule.mode);
+      setPreviewMode(true);
+      setSelectedKey(null);
+      setSelectedChrome(null);
+    },
+    [activeScreen],
+  );
+
+  const testModeOnPanel = useCallback(async (modeId: string) => {
+    const client = hassRef.current;
+    const panelEntryId = contextDisplay?.panel_entry_id;
+    const screen = activeScreen;
+    if (!client || !panelEntryId || !screen) {
+      setNotice({
+        kind: "warn",
+        text: "Assign a panel to this display before testing a mode.",
+      });
+      return;
+    }
+    setTestingMode(modeId);
+    try {
+      const result = await testMode(
+        client,
+        panelEntryId,
+        screen.id,
+        modeId,
+        10,
+      );
+      setNotice({
+        kind: result.pushed ? "ok" : "warn",
+        text: result.pushed
+          ? `Previewing “${modeId}” on ${contextPanel?.name ?? "the panel"} for 10 seconds.`
+          : `The panel accepted the test but did not push a presentation for “${modeId}”.`,
+      });
+    } catch (error) {
+      setNotice({
+        kind: "error",
+        text: `Could not preview “${modeId}”: ${errorMessage(error)}`,
+      });
+    } finally {
+      setTestingMode(null);
+    }
+  }, [activeScreen, contextDisplay?.panel_entry_id, contextPanel?.name]);
+
+  const setModeCardVisibility = useCallback(
+    (key: string, visible: boolean) => {
+      mutateActive((screen) => {
+        if (!activeMode) {
+          return screen;
+        }
+        const instances = ensureCardId(screen.instances, key);
+        const cardId = instances.find((instance) => instance.key === key)?.id;
+        if (!cardId) {
+          return screen;
+        }
+        return setModeVisibility(
+          { ...screen, instances },
+          activeMode,
+          cardId,
+          visible,
+        );
+      });
+    },
+    [mutateActive, activeMode],
+  );
+
+  const resetModeCardOverride = useCallback(
+    (key: string) => {
+      mutateActive((screen) => {
+        if (!activeMode) {
+          return screen;
+        }
+        const cardId = screen.instances.find(
+          (instance) => instance.key === key,
+        )?.id;
+        if (!cardId) {
+          return screen;
+        }
+        return resetModeCard(screen, activeMode, cardId);
+      });
+    },
+    [mutateActive, activeMode],
   );
 
   const updateBinding = useCallback(
@@ -698,10 +1041,14 @@ export function App({ hass }: { hass?: Hass }) {
 
   const deleteInstance = useCallback(
     (key: string) => {
-      mutateActive((screen) => ({
-        ...screen,
-        instances: screen.instances.filter((instance) => instance.key !== key),
-      }));
+      mutateActive((screen) => {
+        const removed = screen.instances.find((instance) => instance.key === key);
+        const next: DraftScreen = {
+          ...screen,
+          instances: screen.instances.filter((instance) => instance.key !== key),
+        };
+        return removed?.id ? pruneScreenModeCard(next, removed.id) : next;
+      });
       setSelectedKey(null);
     },
     [mutateActive],
@@ -758,7 +1105,14 @@ export function App({ hass }: { hass?: Hass }) {
         return;
       }
       const metrics = chromeMetrics(registry, visibleChrome);
-      const rect = instanceRect(instance);
+      const modeEntry = activeMode
+        ? activeScreen.modes?.[activeMode]
+        : undefined;
+      const override =
+        modeEntry && instance.id ? modeEntry.cards[instance.id] : undefined;
+      const rect = activeMode
+        ? modeCardRect(instance, override)
+        : instanceRect(instance);
       const bottom = registry.limits.panel_height - metrics.bottom;
       updateInstance(selectedKey, {
         ...rect,
@@ -766,7 +1120,14 @@ export function App({ hass }: { hass?: Hass }) {
         y: clamp(rect.y + dy, metrics.top, bottom - rect.h),
       });
     },
-    [registry, activeScreen, selectedKey, updateInstance, visibleChrome],
+    [
+      registry,
+      activeScreen,
+      selectedKey,
+      activeMode,
+      updateInstance,
+      visibleChrome,
+    ],
   );
 
   const openScreen = useCallback(
@@ -942,6 +1303,13 @@ export function App({ hass }: { hass?: Hass }) {
       if (!display || !source || source.scope !== "global" || source.archived) {
         return;
       }
+      if (!display.order.includes(screenId)) {
+        setNotice({
+          kind: "error",
+          text: `Add "${source.id}" to ${display.name}'s carousel before tailoring it.`,
+        });
+        return;
+      }
       if (screens.length >= maxLibraryScreens(registry)) {
         setNotice({
           kind: "warn",
@@ -1093,16 +1461,19 @@ export function App({ hass }: { hass?: Hass }) {
         return;
       }
       setScreens((current) =>
-        current.map((screen) =>
-          screen.scope === "local" &&
-          screen.owner_display_id === displayId &&
-          !screen.archived
-            ? {
-                ...screen,
-                archived: true,
-                archived_from: display.name,
-              }
-            : screen,
+        pruneDisplayRules(
+          current.map((screen) =>
+            screen.scope === "local" &&
+            screen.owner_display_id === displayId &&
+            !screen.archived
+              ? {
+                  ...screen,
+                  archived: true,
+                  archived_from: display.name,
+                }
+              : screen,
+          ),
+          displayId,
         ),
       );
       setDisplays((current) => {
@@ -1181,6 +1552,7 @@ export function App({ hass }: { hass?: Hass }) {
           ),
         }));
       const nextDisplays: Record<string, DisplayConfig> = {};
+      const removedDisplayIds: string[] = [];
       for (const display of Object.values(displays)) {
         const order = display.order.filter((id) => id !== screen.id);
         if (order.length === 0) {
@@ -1197,6 +1569,7 @@ export function App({ hass }: { hass?: Hass }) {
                 }
               : item,
           );
+          removedDisplayIds.push(display.id);
           continue;
         }
         nextDisplays[display.id] = {
@@ -1208,6 +1581,9 @@ export function App({ hass }: { hass?: Hass }) {
               ? "home"
               : order[0],
         };
+      }
+      for (const displayId of removedDisplayIds) {
+        nextScreens = pruneDisplayRules(nextScreens, displayId);
       }
       setScreens(nextScreens);
       setDisplays(nextDisplays);
@@ -1881,7 +2257,8 @@ export function App({ hass }: { hass?: Hass }) {
               </span>
               {activeScreen.scope === "global" &&
               !activeScreen.archived &&
-              contextDisplay ? (
+              contextDisplay &&
+              contextDisplay.order.includes(activeScreen.id) ? (
                 <button
                   className="hp-button small"
                   onClick={() =>
@@ -1989,6 +2366,16 @@ export function App({ hass }: { hass?: Hass }) {
                 overlapKeys={overlapKeys}
                 zoom={zoom}
                 showGrid={showGrid}
+                mode={activeMode}
+                modeCards={
+                  activeMode
+                    ? (activeScreen.modes?.[activeMode]?.cards ?? {})
+                    : undefined
+                }
+                preview={previewMode}
+                onTogglePreview={() => setPreviewMode((value) => !value)}
+                onExitMode={() => setMode(null)}
+                onToggleVisible={(key) => setModeCardVisibility(key, true)}
                 onSelect={selectInstance}
                 onSelectChrome={selectChrome}
                 onUpdate={updateInstance}
@@ -2016,6 +2403,22 @@ export function App({ hass }: { hass?: Hass }) {
               }
               usageDisplayIds={usageDisplayIds}
               relayEntities={relayEntities}
+              mode={activeMode}
+              onSelectMode={setMode}
+              onAddMode={addMode}
+              onDuplicateMode={duplicateMode}
+              onDeleteMode={deleteMode}
+              onModeTransition={setModeTransition}
+              onAddRule={addRule}
+              onUpdateRule={updateRule}
+              onDeleteRule={deleteRule}
+              onSimulateRule={simulateRule}
+              onTestMode={testModeOnPanel}
+              panelName={contextPanel?.name}
+              panelOnline={contextPanel?.connected === true}
+              testingMode={testingMode}
+              onSetModeVisibility={setModeCardVisibility}
+              onResetModeCard={resetModeCardOverride}
               onUpdate={updateInstance}
               onCardChange={updateCard}
               onBinding={updateBinding}

@@ -7,14 +7,17 @@ import type {
   DisplayConfig,
   DraftInstance,
   DraftScreen,
+  DynamicRule,
   LayoutDocument,
   LayoutInstance,
   LayoutScreen,
   LibraryDocument,
+  ModeCardRect,
   PanelScreen,
   Rect,
   Registry,
   ScreenChrome,
+  ScreenMode,
   ScreenScope,
 } from "./types";
 
@@ -25,6 +28,28 @@ export const DEFAULT_MAX_LIBRARY_SCREENS = 64;
 export const MAX_DISPLAY_ID = 32;
 export const MAX_DISPLAY_NAME = 48;
 export const MAX_BUILTIN_RELAYS = 2;
+export const MAX_SCREEN_MODES = 8;
+export const MAX_MODE_ID = 24;
+export const MAX_SCREEN_RULES = 32;
+export const MAX_RULE_ID = 32;
+export const MAX_RULE_PRIORITY = 100;
+export const MAX_RULE_HOLD = 86400;
+export const MAX_RULE_FOR = 3600;
+export const MAX_TRIGGER_STATES = 8;
+export const MAX_EVENT_TYPE = 64;
+export const MAX_RULE_DISPLAYS = 32;
+export const WEEKDAYS = [
+  "mon",
+  "tue",
+  "wed",
+  "thu",
+  "fri",
+  "sat",
+  "sun",
+] as const;
+export const MIN_MODE_TRANSITION_MS = 100;
+export const MAX_MODE_TRANSITION_MS = 2000;
+export const DEFAULT_MODE_TRANSITION_MS = 400;
 
 export type ScreenFilter = "all" | "global" | "local" | "archived" | "unused";
 
@@ -42,6 +67,7 @@ export const CARD_ENTITY_DOMAINS: Record<string, string[]> = {
   main_light_card: ["light", "switch", "input_boolean", "fan"],
   heating_card: ["climate", "sensor"],
   blinds_card: ["cover"],
+  media_card: ["media_player"],
 };
 
 export const CARD_CONTROL_DOMAINS = new Set([
@@ -51,12 +77,14 @@ export const CARD_CONTROL_DOMAINS = new Set([
   "fan",
   "climate",
   "cover",
+  "media_player",
 ]);
 
 export const CARD_TITLES: Record<string, string> = {
   main_light_card: "Lights",
   heating_card: "Heating",
   blinds_card: "Blinds",
+  media_card: "Media",
 };
 
 export const CHROME_HEADER_WIDGETS: Array<{
@@ -257,6 +285,467 @@ export function uniqueScreenId(
   return candidate;
 }
 
+export function sanitizeModeId(value: string): string {
+  let id = value
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, MAX_MODE_ID);
+  if (id && !/^[a-z]/.test(id)) {
+    // The backend requires a lowercase letter first.
+    id = `m${id}`.slice(0, MAX_MODE_ID);
+  }
+  return id;
+}
+
+/** A fresh lowercase mode id, skipping `default` and existing modes. */
+export function uniqueModeId(
+  screen: { modes?: Record<string, ScreenMode> },
+  base = "mode",
+): string {
+  const used = new Set(Object.keys(screen.modes ?? {}));
+  used.add("default");
+  let stem = sanitizeModeId(base) || "mode";
+  if (stem === "default") {
+    stem = "mode";
+  }
+  let candidate = withNumericSuffix(stem, 1, MAX_MODE_ID);
+  for (let suffix = 2; used.has(candidate) && suffix < 1000; suffix += 1) {
+    candidate = withNumericSuffix(stem, suffix, MAX_MODE_ID);
+  }
+  return candidate;
+}
+
+export function sanitizeRuleId(value: string): string {
+  let id = value
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, MAX_RULE_ID);
+  if (id && !/^[a-z]/.test(id)) {
+    // The backend requires a lowercase letter first.
+    id = `r${id}`.slice(0, MAX_RULE_ID);
+  }
+  return id;
+}
+
+/** A fresh lowercase rule id, skipping a screen's existing rules. */
+export function uniqueRuleId(
+  screen: { rules?: DynamicRule[] },
+  base = "rule",
+): string {
+  const used = new Set((screen.rules ?? []).map((rule) => rule.id));
+  const stem = sanitizeRuleId(base) || "rule";
+  let candidate = withNumericSuffix(stem, 1, MAX_RULE_ID);
+  for (let suffix = 2; used.has(candidate) && suffix < 1000; suffix += 1) {
+    candidate = withNumericSuffix(stem, suffix, MAX_RULE_ID);
+  }
+  return candidate;
+}
+
+/**
+ * A valid-but-incomplete draft rule so the inline editor has something to
+ * show. The empty state entity is intentional: the editor flags it and
+ * validation blocks publishing until it is filled in.
+ */
+export function createRule(screen: DraftScreen, modeId: string): DynamicRule {
+  return {
+    id: uniqueRuleId(screen),
+    mode: modeId,
+    when: { type: "state", entity: "", to: "on" },
+    priority: 10,
+    hold: 0,
+  };
+}
+
+/** Apply a shallow patch to one rule; `when` is replaced as a whole. */
+export function updateRule(
+  screen: DraftScreen,
+  ruleId: string,
+  patch: Partial<DynamicRule>,
+): DraftScreen {
+  if (!screen.rules?.some((rule) => rule.id === ruleId)) {
+    return screen;
+  }
+  return {
+    ...screen,
+    rules: screen.rules.map((rule) =>
+      rule.id === ruleId ? { ...rule, ...patch } : rule,
+    ),
+  };
+}
+
+/** Remove one rule, dropping the collection when it becomes empty. */
+export function deleteRule(screen: DraftScreen, ruleId: string): DraftScreen {
+  if (!screen.rules?.some((rule) => rule.id === ruleId)) {
+    return screen;
+  }
+  const rules = screen.rules.filter((rule) => rule.id !== ruleId);
+  const next: DraftScreen = { ...screen };
+  if (rules.length > 0) {
+    next.rules = rules;
+  } else {
+    delete next.rules;
+  }
+  return next;
+}
+
+/** Short human text for a rule's trigger, used in the Inspector list. */
+export function ruleSummary(rule: DynamicRule): string {
+  const when = rule.when;
+  switch (when.type) {
+    case "state": {
+      const states = Array.isArray(when.to) ? when.to : [when.to];
+      return `state ${when.entity || "?"} = ${states.join(" or ")}`;
+    }
+    case "numeric": {
+      const parts: string[] = [];
+      if (when.above !== undefined) {
+        parts.push(`> ${when.above}`);
+      }
+      if (when.below !== undefined) {
+        parts.push(`< ${when.below}`);
+      }
+      return `numeric ${when.entity || "?"}${parts.length > 0 ? ` ${parts.join(" and ")}` : ""}`;
+    }
+    case "time":
+      return `time ${when.at}${when.days?.length ? ` ${when.days.join(",")}` : ""}`;
+    case "event":
+      return `event ${when.event || "?"}`;
+    default:
+      return "manual";
+  }
+}
+
+const ENTITY_ID_PATTERN = /^[a-z][a-z0-9_]*\.[a-z0-9_]+$/;
+const TIME_OF_DAY_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+const RULE_ID_PATTERN = /^[a-z][a-z0-9_]*$/;
+const MODE_ID_PATTERN = /^[a-z][a-z0-9_]*$/;
+const WEEKDAY_SET = new Set<string>(WEEKDAYS);
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isWholeNumberIn(value: unknown, max: number): boolean {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= max
+  );
+}
+
+function stateValues(value: unknown): string[] | null {
+  if (typeof value === "string") {
+    return value ? [value] : null;
+  }
+  if (!Array.isArray(value) || value.length === 0) {
+    return null;
+  }
+  return value.every((item) => typeof item === "string" && item.length > 0)
+    ? (value as string[])
+    : null;
+}
+
+function validateTrigger(
+  rule: DynamicRule,
+  screen: DraftScreen,
+  errors: string[],
+): void {
+  const label = `Screen "${screen.id}" rule "${rule.id}"`;
+  const when = rule.when;
+  const forError = (value: unknown) =>
+    value !== undefined && !isWholeNumberIn(value, MAX_RULE_FOR);
+
+  switch (when.type) {
+    case "state": {
+      if (!when.entity || !ENTITY_ID_PATTERN.test(when.entity)) {
+        errors.push(`${label} needs a valid state entity id.`);
+      }
+      const to = stateValues(when.to);
+      if (!to) {
+        errors.push(`${label} needs at least one non-empty “to” state.`);
+      } else if (to.length > MAX_TRIGGER_STATES) {
+        errors.push(
+          `${label} can match at most ${MAX_TRIGGER_STATES} states.`,
+        );
+      } else if (new Set(to).size !== to.length) {
+        errors.push(`${label} repeats a “to” state.`);
+      }
+      if (when.from !== undefined && !when.from) {
+        errors.push(`${label} has an empty “from” state.`);
+      }
+      if (when.from !== undefined && (rule.hold ?? 0) === 0) {
+        errors.push(
+          `${label} “from” requires a hold greater than 0 (edge-triggered).`,
+        );
+      }
+      if (forError(when.for)) {
+        errors.push(`${label} “for” must be a whole number from 0 to ${MAX_RULE_FOR}.`);
+      }
+      return;
+    }
+    case "numeric": {
+      if (!when.entity || !ENTITY_ID_PATTERN.test(when.entity)) {
+        errors.push(`${label} needs a valid numeric entity id.`);
+      }
+      if (when.above === undefined && when.below === undefined) {
+        errors.push(`${label} needs an “above” or “below” threshold.`);
+      }
+      if (when.above !== undefined && !isFiniteNumber(when.above)) {
+        errors.push(`${label} has an invalid “above” threshold.`);
+      }
+      if (when.below !== undefined && !isFiniteNumber(when.below)) {
+        errors.push(`${label} has an invalid “below” threshold.`);
+      }
+      if (
+        isFiniteNumber(when.above) &&
+        isFiniteNumber(when.below) &&
+        when.above >= when.below
+      ) {
+        errors.push(`${label} needs “above” to be less than “below”.`);
+      }
+      if (forError(when.for)) {
+        errors.push(`${label} “for” must be a whole number from 0 to ${MAX_RULE_FOR}.`);
+      }
+      return;
+    }
+    case "time": {
+      if (!TIME_OF_DAY_PATTERN.test(when.at)) {
+        errors.push(`${label} needs a 24-hour time such as 07:30.`);
+      }
+      if (when.days !== undefined) {
+        if (when.days.length === 0) {
+          errors.push(`${label} needs at least one day when days are set.`);
+        }
+        const seen = new Set<string>();
+        for (const day of when.days) {
+          if (!WEEKDAY_SET.has(day)) {
+            errors.push(`${label} has an invalid weekday "${day}".`);
+          } else if (seen.has(day)) {
+            errors.push(`${label} repeats the weekday "${day}".`);
+          }
+          seen.add(day);
+        }
+      }
+      return;
+    }
+    case "event": {
+      if (!when.event || when.event.length > MAX_EVENT_TYPE) {
+        errors.push(
+          `${label} needs an event type of at most ${MAX_EVENT_TYPE} characters.`,
+        );
+      }
+      return;
+    }
+    case "manual":
+      return;
+  }
+}
+
+/** UX parity with the backend's mode/rule validation, per screen. */
+function validateScreenDynamics(
+  screen: DraftScreen,
+  displays: Record<string, DisplayConfig>,
+  components: Map<string, ComponentInfo>,
+  registry: Registry,
+  errors: string[],
+): void {
+  const modes = screen.modes ?? {};
+  const modeEntries = Object.entries(modes);
+  const cardIds = new Set(
+    screen.instances
+      .filter((instance) => !instance.pinned && instance.id)
+      .map((instance) => instance.id as string),
+  );
+  if (modeEntries.length > MAX_SCREEN_MODES) {
+    errors.push(
+      `Screen "${screen.id}" can have at most ${MAX_SCREEN_MODES} modes.`,
+    );
+  }
+  const panelWidth = registry.limits.panel_width ?? 720;
+  const panelHeight = registry.limits.panel_height ?? 720;
+  for (const [modeId, mode] of modeEntries) {
+    if (
+      !mode ||
+      typeof mode !== "object" ||
+      !modeId ||
+      !MODE_ID_PATTERN.test(modeId) ||
+      modeId.length > MAX_MODE_ID
+    ) {
+      errors.push(
+        `Screen "${screen.id}" has an invalid mode id "${modeId}"; use lowercase letters, digits or "_", starting with a letter, at most ${MAX_MODE_ID} characters.`,
+      );
+    } else if (modeId === "default") {
+      errors.push(
+        `Screen "${screen.id}" cannot use the reserved mode id "default".`,
+      );
+    }
+    if (!mode || typeof mode !== "object") {
+      continue;
+    }
+    if (
+      mode.transition_ms !== undefined &&
+      (!Number.isInteger(mode.transition_ms) ||
+        mode.transition_ms < MIN_MODE_TRANSITION_MS ||
+        mode.transition_ms > MAX_MODE_TRANSITION_MS)
+    ) {
+      errors.push(
+        `Screen "${screen.id}" mode "${modeId}" transition must be ${MIN_MODE_TRANSITION_MS}–${MAX_MODE_TRANSITION_MS} ms.`,
+      );
+    }
+    const overrides = mode.cards ?? {};
+    const entries = Object.entries(overrides);
+    if (entries.length === 0) {
+      errors.push(`Screen "${screen.id}" mode "${modeId}" has no cards.`);
+    }
+    for (const [cardId, override] of entries) {
+      const label = `Screen "${screen.id}" mode "${modeId}" card "${cardId}"`;
+      if (!cardIds.has(cardId)) {
+        errors.push(`${label} is not a card on this screen.`);
+        continue;
+      }
+      if (!override || typeof override !== "object") {
+        errors.push(`${label} needs an override object.`);
+        continue;
+      }
+      const overrideKeys = Object.keys(override);
+      if (overrideKeys.length === 0) {
+        errors.push(`${label} needs at least one override.`);
+      }
+      const unknown = overrideKeys.filter(
+        (key) => !["x", "y", "w", "h", "visible"].includes(key),
+      );
+      if (unknown.length > 0) {
+        errors.push(`${label} has unknown fields: ${unknown.join(", ")}.`);
+      }
+      if (
+        override.visible !== undefined &&
+        typeof override.visible !== "boolean"
+      ) {
+        errors.push(`${label} “visible” must be true or false.`);
+      }
+      const values = [
+        override.x,
+        override.y,
+        override.w,
+        override.h,
+      ].filter((value): value is number => value !== undefined);
+      if (values.some((value) => !Number.isInteger(value))) {
+        errors.push(`${label} needs whole-number coordinates.`);
+      }
+      const instance = screen.instances.find((item) => item.id === cardId);
+      const component = instance
+        ? components.get(instance.component)
+        : undefined;
+      const base = instance
+        ? instanceRect(instance)
+        : { x: 0, y: 0, w: 0, h: 0 };
+      const rect: Rect = {
+        x: override.x ?? base.x,
+        y: override.y ?? base.y,
+        w: override.w ?? base.w,
+        h: override.h ?? base.h,
+      };
+      if (rect.x < 0 || rect.y < 0) {
+        errors.push(`${label} is placed outside the screen.`);
+      }
+      if (rect.w <= 0 || rect.h <= 0) {
+        errors.push(`${label} needs a positive width and height.`);
+      }
+      if (rect.x + rect.w > panelWidth) {
+        errors.push(`${label} extends past the right edge.`);
+      }
+      if (rect.y + rect.h > panelHeight) {
+        errors.push(`${label} extends past the bottom edge.`);
+      }
+      if (!component) {
+        continue;
+      }
+      const min = component.min_size;
+      const max = component.max_size;
+      const lowW = min?.[0] ?? 1;
+      const lowH = min?.[1] ?? 1;
+      const highW = max?.[0] ?? panelWidth;
+      const highH = max?.[1] ?? panelHeight;
+      if (
+        rect.w < lowW ||
+        rect.h < lowH ||
+        rect.w > highW ||
+        rect.h > highH
+      ) {
+        errors.push(
+          `${label} is outside ${component.name}'s size range (${lowW}×${lowH} to ${highW}×${highH}).`,
+        );
+      }
+    }
+  }
+
+  const rules = screen.rules ?? [];
+  if (rules.length > MAX_SCREEN_RULES) {
+    errors.push(
+      `Screen "${screen.id}" can have at most ${MAX_SCREEN_RULES} rules.`,
+    );
+  }
+  const seenRules = new Set<string>();
+  for (const rule of rules) {
+    if (!rule || typeof rule !== "object" || !rule.id) {
+      errors.push(`Screen "${screen.id}" has a rule without an id.`);
+      continue;
+    }
+    const label = `Screen "${screen.id}" rule "${rule.id}"`;
+    if (!RULE_ID_PATTERN.test(rule.id) || rule.id.length > MAX_RULE_ID) {
+      errors.push(
+        `${label} needs a lowercase id of at most ${MAX_RULE_ID} characters, starting with a letter.`,
+      );
+    }
+    if (seenRules.has(rule.id)) {
+      errors.push(`Screen "${screen.id}" has duplicate rule id "${rule.id}".`);
+    }
+    seenRules.add(rule.id);
+    if (!rule.mode || !modes[rule.mode]) {
+      errors.push(`${label} selects the unknown mode "${rule.mode ?? ""}".`);
+    }
+    validateTrigger(rule, screen, errors);
+    if (
+      rule.priority !== undefined &&
+      !isWholeNumberIn(rule.priority, MAX_RULE_PRIORITY)
+    ) {
+      errors.push(
+        `${label} priority must be a whole number from 0 to ${MAX_RULE_PRIORITY}.`,
+      );
+    }
+    if (
+      rule.hold !== undefined &&
+      !isWholeNumberIn(rule.hold, MAX_RULE_HOLD)
+    ) {
+      errors.push(
+        `${label} hold must be a whole number from 0 to ${MAX_RULE_HOLD} seconds.`,
+      );
+    }
+    if (rule.displays !== undefined) {
+      if (rule.displays.length === 0) {
+        errors.push(`${label} needs at least one display when scoped.`);
+      }
+      if (rule.displays.length > MAX_RULE_DISPLAYS) {
+        errors.push(
+          `${label} can target at most ${MAX_RULE_DISPLAYS} displays.`,
+        );
+      }
+      const seen = new Set<string>();
+      for (const displayId of rule.displays) {
+        if (seen.has(displayId)) {
+          errors.push(`${label} repeats the display "${displayId}".`);
+        } else if (!displays[displayId]) {
+          errors.push(`${label} targets the unknown display "${displayId}".`);
+        }
+        seen.add(displayId);
+      }
+    }
+  }
+}
+
 export function defaultDisplayOrder(
   screens: Array<{ id: string }>,
   registry?: Registry | null,
@@ -404,6 +893,349 @@ export function sanitizeScreenId(value: string): string {
     .slice(0, 32);
 }
 
+/** Clone JSON-shaped library data without sharing references. */
+function cloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/** Point cloned mode overrides at the clone's fresh card ids. */
+function remapModes(
+  modes: Record<string, ScreenMode>,
+  mapping: Map<string, string>,
+): Record<string, ScreenMode> {
+  const copy = cloneJson(modes);
+  for (const mode of Object.values(copy)) {
+    if (!mode || typeof mode.cards !== "object") {
+      continue;
+    }
+    const cards: Record<string, ModeCardRect> = {};
+    for (const [cardId, rect] of Object.entries(mode.cards)) {
+      cards[mapping.get(cardId) ?? cardId] = rect;
+    }
+    mode.cards = cards;
+  }
+  return copy;
+}
+
+/** Remove a deleted card from every mode, dropping modes left empty. */
+export function pruneModeCard(
+  modes: Record<string, ScreenMode> | undefined,
+  cardId: string,
+): Record<string, ScreenMode> | undefined {
+  if (!modes) {
+    return undefined;
+  }
+  let changed = false;
+  const next: Record<string, ScreenMode> = {};
+  for (const [modeId, mode] of Object.entries(modes)) {
+    if (!mode?.cards || !(cardId in mode.cards)) {
+      next[modeId] = mode;
+      continue;
+    }
+    changed = true;
+    const cards = { ...mode.cards };
+    delete cards[cardId];
+    if (Object.keys(cards).length > 0) {
+      next[modeId] = { ...mode, cards };
+    }
+  }
+  return changed ? (Object.keys(next).length > 0 ? next : undefined) : modes;
+}
+
+/** A mode card's effective rect: its override merged over the base rect. */
+export function modeCardRect(
+  instance: LayoutInstance,
+  override: ModeCardRect | null | undefined,
+): Rect {
+  const base = instanceRect(instance);
+  return {
+    x: override?.x ?? base.x,
+    y: override?.y ?? base.y,
+    w: override?.w ?? base.w,
+    h: override?.h ?? base.h,
+  };
+}
+
+/**
+ * A new mode seeded with the current base rects of every non-pinned card that
+ * already has a stable id, so it starts valid and visually identical.
+ */
+export function createModeFromBase(
+  screen: DraftScreen,
+  _modeId: string,
+): ScreenMode {
+  const cards: Record<string, ModeCardRect> = {};
+  for (const instance of screen.instances) {
+    if (instance.pinned || !instance.id) {
+      continue;
+    }
+    cards[instance.id] = { ...instanceRect(instance) };
+  }
+  return { cards };
+}
+
+/** Deep-clone a mode under a new id. Existing ids are never overwritten. */
+export function duplicateMode(
+  screen: DraftScreen,
+  sourceId: string,
+  modeId: string,
+): DraftScreen {
+  const source = screen.modes?.[sourceId];
+  if (!source || sourceId === modeId || screen.modes?.[modeId]) {
+    return screen;
+  }
+  const copy: ScreenMode = {
+    ...(source.transition_ms !== undefined
+      ? { transition_ms: source.transition_ms }
+      : {}),
+    cards: cloneJson(source.cards),
+  };
+  return {
+    ...screen,
+    modes: { ...(screen.modes ?? {}), [modeId]: copy },
+  };
+}
+
+function rulesForMode(
+  rules: DynamicRule[] | undefined,
+  modeId: string,
+): DynamicRule[] | undefined {
+  if (!rules) {
+    return undefined;
+  }
+  const remaining = rules.filter((rule) => rule.mode !== modeId);
+  return remaining.length > 0 ? remaining : undefined;
+}
+
+/** Cloning mirrors the backend: a local clone drops rules scoped elsewhere. */
+function rulesForClone(
+  rules: DynamicRule[] | undefined,
+  scope: ScreenScope,
+  ownerDisplayId?: string,
+): DynamicRule[] | undefined {
+  if (!rules) {
+    return undefined;
+  }
+  const cloned = cloneJson<DynamicRule[]>(rules);
+  if (scope !== "local" || !ownerDisplayId) {
+    return cloned;
+  }
+  const kept = cloned.filter(
+    (rule) => !rule.displays || rule.displays.includes(ownerDisplayId),
+  );
+  return kept.length > 0 ? kept : undefined;
+}
+
+/** Remove a mode and every rule that selects it. */
+export function deleteMode(screen: DraftScreen, modeId: string): DraftScreen {
+  if (!screen.modes?.[modeId]) {
+    return screen;
+  }
+  const modes = { ...screen.modes };
+  delete modes[modeId];
+  const next: DraftScreen = { ...screen };
+  if (Object.keys(modes).length > 0) {
+    next.modes = modes;
+  } else {
+    delete next.modes;
+  }
+  const rules = rulesForMode(screen.rules, modeId);
+  if (rules) {
+    next.rules = rules;
+  } else {
+    delete next.rules;
+  }
+  return next;
+}
+
+function writeModeCard(
+  screen: DraftScreen,
+  modeId: string,
+  cardId: string,
+  override: ModeCardRect,
+): DraftScreen {
+  const mode = screen.modes?.[modeId];
+  if (!mode) {
+    return screen;
+  }
+  return {
+    ...screen,
+    modes: {
+      ...screen.modes,
+      [modeId]: {
+        ...mode,
+        cards: { ...mode.cards, [cardId]: override },
+      },
+    },
+  };
+}
+
+/** Replace one card's override in a mode with the full rect. */
+export function setModeRect(
+  screen: DraftScreen,
+  modeId: string,
+  cardId: string,
+  rect: Rect,
+): DraftScreen {
+  if (!screen.modes?.[modeId]) {
+    return screen;
+  }
+  return writeModeCard(screen, modeId, cardId, {
+    x: Math.round(rect.x),
+    y: Math.round(rect.y),
+    w: Math.round(rect.w),
+    h: Math.round(rect.h),
+  });
+}
+
+/**
+ * Hide a card in a mode, or show it again. Showing drops the `visible` key and
+ * falls back to any positional override (or the base rect when none is left).
+ */
+export function setModeVisibility(
+  screen: DraftScreen,
+  modeId: string,
+  cardId: string,
+  visible: boolean,
+): DraftScreen {
+  const mode = screen.modes?.[modeId];
+  const instance = screen.instances.find((item) => item.id === cardId);
+  if (!mode || !instance) {
+    return screen;
+  }
+  const current = mode.cards[cardId] ?? {};
+  if (visible) {
+    const { visible: _hidden, ...rest } = current;
+    const override =
+      Object.keys(rest).length > 0 ? rest : { ...instanceRect(instance) };
+    return writeModeCard(screen, modeId, cardId, override);
+  }
+  return writeModeCard(screen, modeId, cardId, {
+    ...current,
+    visible: false,
+  });
+}
+
+/**
+ * Drop one card's override. A mode left with no cards is removed along with
+ * its rules, so an empty mode is never published.
+ */
+export function resetModeCard(
+  screen: DraftScreen,
+  modeId: string,
+  cardId: string,
+): DraftScreen {
+  const mode = screen.modes?.[modeId];
+  if (!mode || !(cardId in mode.cards)) {
+    return screen;
+  }
+  const cards = { ...mode.cards };
+  delete cards[cardId];
+  if (Object.keys(cards).length === 0) {
+    return deleteMode(screen, modeId);
+  }
+  return {
+    ...screen,
+    modes: {
+      ...screen.modes,
+      [modeId]: { ...mode, cards },
+    },
+  };
+}
+
+/**
+ * Give one instance a stable card id if it has none. Returns the same array
+ * when no change is needed so callers can keep edits cheap.
+ */
+export function ensureCardId(
+  instances: DraftInstance[],
+  key: string,
+): DraftInstance[] {
+  const target = instances.find((instance) => instance.key === key);
+  if (!target || target.id) {
+    return instances;
+  }
+  const id = newCardId();
+  return instances.map((instance) =>
+    instance.key === key ? { ...instance, id } : instance,
+  );
+}
+
+/**
+ * Remove a deleted card from every mode. Modes left empty are dropped, and
+ * rules that would otherwise point at a missing mode go with them.
+ */
+export function pruneScreenModeCard(
+  screen: DraftScreen,
+  cardId: string,
+): DraftScreen {
+  if (!screen.modes) {
+    return screen;
+  }
+  const modes = pruneModeCard(screen.modes, cardId);
+  if (modes === screen.modes) {
+    return screen;
+  }
+  const kept = new Set(Object.keys(modes ?? {}));
+  const removed = new Set(
+    Object.keys(screen.modes).filter((id) => !kept.has(id)),
+  );
+  const next: DraftScreen = { ...screen };
+  if (modes) {
+    next.modes = modes;
+  } else {
+    delete next.modes;
+  }
+  if (removed.size > 0) {
+    const rules = screen.rules?.filter((rule) => !removed.has(rule.mode));
+    if (rules && rules.length > 0) {
+      next.rules = rules;
+    } else {
+      delete next.rules;
+    }
+  }
+  return next;
+}
+
+/** Drop a deleted display from every rule scope; remove rules left empty. */
+export function pruneDisplayRules(
+  screens: DraftScreen[],
+  displayId: string,
+): DraftScreen[] {
+  return screens.map((screen) => {
+    if (!screen.rules?.length) {
+      return screen;
+    }
+    let changed = false;
+    const rules: DynamicRule[] = [];
+    for (const rule of screen.rules) {
+      if (!rule.displays) {
+        rules.push(rule);
+        continue;
+      }
+      const displays = rule.displays.filter((id) => id !== displayId);
+      if (displays.length === rule.displays.length) {
+        rules.push(rule);
+        continue;
+      }
+      changed = true;
+      if (displays.length > 0) {
+        rules.push({ ...rule, displays });
+      }
+    }
+    if (!changed) {
+      return screen;
+    }
+    const next = { ...screen };
+    if (rules.length > 0) {
+      next.rules = rules;
+    } else {
+      delete next.rules;
+    }
+    return next;
+  });
+}
+
 /** Clone a screen with fresh draft/card ids, for duplicate and tailor. */
 export function cloneDraftScreen(
   source: DraftScreen,
@@ -411,6 +1243,21 @@ export function cloneDraftScreen(
   scope: ScreenScope,
   ownerDisplayId?: string,
 ): DraftScreen {
+  const cardIds = new Map<string, string>();
+  const instances = source.instances.map((instance) => {
+    const nextId = componentSupportsEntity(instance.component)
+      ? newCardId()
+      : instance.id;
+    if (instance.id && nextId) {
+      cardIds.set(instance.id, nextId);
+    }
+    return {
+      ...instance,
+      key: uid("instance"),
+      ...(nextId ? { id: nextId } : {}),
+      bindings: { ...(instance.bindings ?? {}) },
+    };
+  });
   return {
     key: uid("screen"),
     id,
@@ -418,15 +1265,14 @@ export function cloneDraftScreen(
     ...(scope === "local" && ownerDisplayId
       ? { owner_display_id: ownerDisplayId }
       : {}),
-    instances: source.instances.map((instance) => ({
-      ...instance,
-      key: uid("instance"),
-      ...(componentSupportsEntity(instance.component)
-        ? { id: newCardId() }
-        : {}),
-      bindings: { ...(instance.bindings ?? {}) },
-    })),
+    instances,
     ...(source.chrome ? { chrome: { ...source.chrome } } : {}),
+    ...(source.modes ? { modes: remapModes(source.modes, cardIds) } : {}),
+    ...(source.rules
+      ? {
+          rules: rulesForClone(source.rules, scope, ownerDisplayId) ?? [],
+        }
+      : {}),
   };
 }
 
@@ -447,6 +1293,8 @@ type RawScreen = PanelScreen & {
   owner_display_id?: string;
   archived?: boolean;
   archived_from?: string;
+  modes?: Record<string, ScreenMode>;
+  rules?: DynamicRule[];
 };
 
 function parseScreens(rawScreens: PanelScreen[], legacy: boolean): DraftScreen[] {
@@ -481,6 +1329,8 @@ function parseScreens(rawScreens: PanelScreen[], legacy: boolean): DraftScreen[]
       ...(archived && typeof raw.archived_from === "string"
         ? { archived_from: raw.archived_from }
         : {}),
+      ...(raw.modes ? { modes: cloneJson(raw.modes) } : {}),
+      ...(raw.rules ? { rules: cloneJson(raw.rules) } : {}),
       instances: screen.instances
         .filter((instance) => !isChromeComponent(instance.component))
         .map((instance) => {
@@ -568,6 +1418,12 @@ function cleanScreens(screens: DraftScreen[]): LayoutScreen[] {
         : {}),
       instances: cleanScreenInstances(screen, false),
     };
+    if (screen.modes && Object.keys(screen.modes).length > 0) {
+      clean.modes = cloneJson(screen.modes);
+    }
+    if (screen.rules && screen.rules.length > 0) {
+      clean.rules = cloneJson(screen.rules);
+    }
     if (screen.chrome?.header === false) {
       clean.chrome = { header: false };
     }
@@ -726,7 +1582,7 @@ export function toLibrary(
   registry?: Registry | null,
 ): LibraryDocument {
   return {
-    schema_version: 2,
+    schema_version: 3,
     revision,
     screens: cleanScreens(screens),
     displays: cleanDisplays(displays, screens, registry),
@@ -1214,15 +2070,27 @@ export function validateLibrary(
         }
       }
     }
+    validateScreenDynamics(
+      screen,
+      displays,
+      components,
+      registry,
+      errors,
+    );
   }
 
   const maxReturn = maxReturnAfter(registry);
   const assignedPanels = new Map<string, string>();
   for (const [key, display] of Object.entries(displays)) {
     const label = `Display "${display.name || display.id || key}"`;
-    if (!display.id || display.id !== key || display.id.length > MAX_DISPLAY_ID) {
+    if (
+      !display.id ||
+      display.id !== key ||
+      display.id.length > MAX_DISPLAY_ID ||
+      !/^[a-z0-9_]+$/.test(display.id)
+    ) {
       errors.push(
-        `Every display needs an id of at most ${MAX_DISPLAY_ID} characters matching its key.`,
+        `Every display needs a lowercase, URL-safe id of at most ${MAX_DISPLAY_ID} characters matching its key.`,
       );
     }
     if (!display.name.trim()) {

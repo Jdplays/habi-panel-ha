@@ -9,6 +9,7 @@ from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.habi_panel import const, editor
+from custom_components.habi_panel.registry import load_registry
 from custom_components.habi_panel.session import SessionManager
 
 
@@ -69,7 +70,7 @@ async def test_registry_command_returns_editor_contract(
     await client.send_json({"id": 1, "type": const.WS_TYPE_REGISTRY_GET})
     result = (await client.receive_json())["result"]
 
-    assert result["registry_version"] == "1.0.0"
+    assert result["registry_version"] == load_registry().version
     names = {component["name"] for component in result["components"]}
     assert {"main_light_card", "context_header"} <= names
     subjects = {subject["name"]: subject["type"] for subject in result["subjects"]}
