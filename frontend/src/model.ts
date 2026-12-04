@@ -1662,7 +1662,13 @@ export function documentSignature(document: LayoutDocument): string {
 }
 
 export function overlaps(instances: DraftInstance[]): Set<string> {
-  const placed = instances.filter((instance) => !instance.pinned);
+  const placed = instances.filter((instance) => {
+    if (instance.pinned) {
+      return false;
+    }
+    const rect = instanceRect(instance);
+    return rect.w > 0 && rect.h > 0;
+  });
   const flagged = new Set<string>();
   for (let first = 0; first < placed.length; first += 1) {
     for (let second = first + 1; second < placed.length; second += 1) {

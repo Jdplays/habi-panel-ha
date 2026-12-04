@@ -334,14 +334,18 @@ export function App({ hass }: { hass?: Hass }) {
     if (!mode) {
       return overlaps(instances);
     }
-    const displayed = instances.map((instance) => {
-      const override = instance.id ? mode.cards[instance.id] : undefined;
-      if (override?.visible === false) {
-        // Hidden cards are not part of the visible composition.
-        return { ...instance, w: 0, h: 0 };
-      }
-      return { ...instance, ...modeCardRect(instance, override) };
-    });
+    // Hidden cards are not part of the visible composition. Exclude them
+    // entirely; a zero-sized rect still counts as a point inside another
+    // card and would otherwise produce a false overlap warning.
+    const displayed = instances
+      .filter((instance) => {
+        const override = instance.id ? mode.cards[instance.id] : undefined;
+        return override?.visible !== false;
+      })
+      .map((instance) => {
+        const override = instance.id ? mode.cards[instance.id] : undefined;
+        return { ...instance, ...modeCardRect(instance, override) };
+      });
     return overlaps(displayed);
   }, [activeScreen, activeMode]);
   const usageDisplayIds = activeScreen
