@@ -66,7 +66,7 @@ habi-ha/
     ├── registry/          # vendored registry.json + schema + globals.xml,
     │                      #   pinned by VERSION; never hand-edited
     ├── state.py           # mapped HA entities → data channels → deltas
-    ├── media.py           # (later) cameras → encoding settings → frames
+    ├── media.py           # media-card cover art: fetch, resize, JPEG chunks
     ├── editor.py          # frontend panel registration (PanelBootstrap)
     ├── services.yaml      # e.g. habi_panel.reload
     ├── translations/en.json
@@ -335,6 +335,47 @@ The `cards` payload carries each card's stable `id`, `title`,
 `subtitle`, and a small `values` object. Values are pushed after the
 layout bootstrap and whenever a mapped entity changes.
 
+### Media artwork
+
+A media card's cover art is fetched from its `media_player` with
+`async_get_media_image()`, resized to fit **320x320** with its aspect
+ratio preserved, then letterboxed/pillarboxed onto a square 320x320
+canvas over a neutral background and JPEG-encoded. The square canvas
+means the firmware never stretches non-square art. Decoding, resizing,
+and encoding run in Home Assistant's executor, not the event loop, and
+absurd image payloads/dimensions are rejected before decode. HA sends the
+result as a stream of chunks in `habi_panel/media` messages:
+
+```json
+{ "type": "habi_panel/media", "card": "card_media", "stream": 0,
+  "seq": 0, "last": false, "mime": "image/jpeg",
+  "data": "<base64 chunk>" }
+```
+
+- `stream` identifies one artwork send: a per-card counter incremented
+  for each send and repeated in every frame of that send.
+- `seq` starts at `0` and increments; `last` is `true` on the final
+  frame, and the panel reassembles the base64-decoded chunks in order.
+- Each **raw** chunk (before base64) is at most **6144 bytes**.
+- `mime` is `image/jpeg`.
+
+Artwork is sent after the card snapshot when a panel configures its
+cards (including every `hello`), and when a media card's entity changes.
+The artwork identity is a digest of the *stable* parts of the image URL
+(scheme/host/path plus query parameters other than volatile tokens,
+signatures, and expiry values) and the track title/artist/album/ids. HA
+computes this candidate identity from the entity `State` alone —
+cheaply, before fetching anything — and skips both the fetch and the
+send when it matches the last artwork sent for that `(entry, card)`.
+Progress/position updates therefore cost only a hash, and they do not
+cancel an in-flight fetch for the same image. Only a changed identity
+replaces the running fetch, so one fetch per card is in flight at a
+time. The cache is cleared whenever cards are reconfigured or unloaded,
+so a reconnecting panel always receives the art again. A missing or
+disabled entity, an unavailable player, a missing image, or a provider
+error is a quiet no-op (debug log only); the panel keeps the last
+artwork it drew.
+
 ### Header clock, weather, and temperatures
 
 The header clock/date, weather condition, and indoor/outside
@@ -409,6 +450,15 @@ HA looks the card up in the stored document, checks that the action
 matches, and only then calls the service. A compromised panel can
 therefore only run the actions an admin already published. `navigate` is
 handled locally on the panel.
+
+A media card's transport buttons are separate from its tap action. The
+panel sends `media_previous`, `media_play_pause`, or `media_next` with the
+media card's id in the same `action` message; HA requires the card to be
+a `media_card` backed by a `media_player` entity and then calls
+`media_player.media_previous_track`, `media_player.media_play_pause`, or
+`media_player.media_next_track` on it. These actions are not
+editor-selectable tap actions and do not have to match the card's
+configured `action`.
 
 The heating popup is also local: `action: "popup"` with `popup:
 "heating"` opens the compiled heating overlay over the current screen.
@@ -1119,7 +1169,8 @@ contract.
    tracking, duplicate/delete and the home-card preset. The LVGL WASM live
    preview is the remaining follow-up; the web renderer is in place.
 
-**Later — media:** camera selection and encoding settings, frame push
-over the session's `media` envelope.
+**Media:** media-card cover art (320x320 JPEG, 6 KiB chunks) and
+transport actions are in. **Later:** camera selection and encoding
+settings, frame push over the session's `media` envelope.
 
 Phases line up with the panel's phases in the firmware document.

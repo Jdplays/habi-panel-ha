@@ -30,7 +30,17 @@ SERVICE_ACTIONS: dict[str, str] = {
     "turn_on": "turn_on",
     "turn_off": "turn_off",
 }
-PANEL_ACTIONS = frozenset(SERVICE_ACTIONS) | {"set_temperature"}
+# Direct transport controls on a media card. These are not editor tap
+# actions: the firmware's media buttons send them, and they never replace
+# the card's configured tap action.
+MEDIA_SERVICE_ACTIONS: dict[str, str] = {
+    "media_previous": "media_previous_track",
+    "media_play_pause": "media_play_pause",
+    "media_next": "media_next_track",
+}
+PANEL_ACTIONS = (
+    frozenset(SERVICE_ACTIONS) | frozenset(MEDIA_SERVICE_ACTIONS) | {"set_temperature"}
+)
 
 CARD_TITLES = {
     "main_light_card": "Lights",
@@ -160,3 +170,8 @@ def cards_by_id(document: dict[str, Any] | None) -> dict[str, CardConfig]:
 def action_service(action: str) -> str | None:
     """The ``homeassistant`` service for a simple card action."""
     return SERVICE_ACTIONS.get(action)
+
+
+def media_service(action: str) -> str | None:
+    """The ``media_player`` service for a transport control action."""
+    return MEDIA_SERVICE_ACTIONS.get(action)

@@ -16,16 +16,15 @@ application surface of the session:
                  envelope, or ``layout: null`` after a reset.
     ``relay_state`` panel -> HA authoritative relay state.
     ``state``       HA -> panel relay deltas.
-
-    (``media`` arrives later — see ``docs/ha-integration.md`` ->
-    "The session (HA side)").
+    ``media``       HA -> panel cover-art chunks for media cards.
 
 Scope: auth/identity check, status tracking, connect/disconnect
-tracking, relay live state, and layout delivery (bootstrap on connect,
-save-and-push from HA).
+tracking, relay live state, layout delivery (bootstrap on connect,
+save-and-push from HA), and media-card artwork.
 """
 
 import asyncio
+import base64
 import copy
 import datetime as dt
 import functools
@@ -50,7 +49,17 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
-from . import cards, const, demo_services, dynamics, layout, library, pairing, state
+from . import (
+    cards,
+    const,
+    demo_services,
+    dynamics,
+    layout,
+    library,
+    media,
+    pairing,
+    state,
+)
 from .registry import Registry, load_registry
 
 _LOGGER = logging.getLogger(__name__)
@@ -351,6 +360,13 @@ class SessionManager:
         self._card_configs: dict[str, dict[str, cards.CardConfig]] = {}
         self._card_unsub: dict[str, Callable[[], None]] = {}
         self._media_clock_unsub: dict[str, Callable[[], None]] = {}
+        # Cover art: the last identity sent per (entry, card), the next
+        # stream id per card, the identity each in-flight task is fetching,
+        # and at most one task per card (a changed identity replaces it).
+        self._artwork: dict[tuple[str, str], str] = {}
+        self._artwork_streams: dict[tuple[str, str], int] = {}
+        self._artwork_pending: dict[tuple[str, str], str] = {}
+        self._artwork_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
         # Header clock/weather/temperature data. The clock is re-sent on a
         # timer; the entity subscriptions cover weather and temperatures.
         self._header_configs: dict[str, dict[str, str | None]] = {}
@@ -1104,6 +1120,7 @@ class SessionManager:
                 dt.timedelta(seconds=1),
             )
         self._send_card_snapshot(entry)
+        self._schedule_media_artwork(entry)
 
     def unload_cards(self, entry_id: str) -> None:
         """Stop tracking entities for a panel and forget its card map."""
@@ -1114,6 +1131,7 @@ class SessionManager:
         if media_clock is not None:
             media_clock()
         self._card_configs.pop(entry_id, None)
+        self._unload_artwork(entry_id)
 
     def configure_header(
         self, entry: ConfigEntry, document: dict[str, Any] | None
@@ -1553,6 +1571,124 @@ class SessionManager:
             state.cards_payload(self.hass, entry, configs),
         )
 
+    # -- media artwork ---------------------------------------------------
+
+    def _schedule_media_artwork(self, entry: ConfigEntry) -> None:
+        """Fetch artwork for every media card on this panel."""
+        for card in self._card_configs.get(entry.entry_id, {}).values():
+            if card.component == "media_card" and card.entity:
+                self._schedule_artwork(entry, card.id, card.entity)
+
+    @callback
+    def _schedule_artwork(
+        self,
+        entry: ConfigEntry,
+        card_id: str,
+        entity_id: str,
+    ) -> None:
+        """Fetch one card's artwork when its identity changed.
+
+        The candidate identity is computed from the entity's ``State``
+        before any task is touched, so progress/position updates cost only
+        a hash: they neither fetch nor re-encode, and they do not cancel a
+        fetch that is already retrieving the same image. Only a genuinely
+        new identity replaces an in-flight task.
+        """
+        key = (entry.entry_id, card_id)
+        identity = media.identity_from_state(self.hass.states.get(entity_id))
+        if identity is None or self._artwork.get(key) == identity:
+            return
+
+        previous = self._artwork_tasks.get(key)
+        if previous is not None and not previous.done():
+            if self._artwork_pending.get(key) == identity:
+                # Same image already on its way: leave it alone.
+                return
+            previous.cancel()
+
+        self._artwork_pending[key] = identity
+        task = self.hass.async_create_task(
+            self._async_send_artwork(entry, card_id, entity_id, identity),
+            f"habi_panel artwork {entry.entry_id} {card_id}",
+            eager_start=False,
+        )
+        self._artwork_tasks[key] = task
+        task.add_done_callback(functools.partial(self._artwork_done, key))
+
+    @callback
+    def _artwork_done(
+        self,
+        key: tuple[str, str],
+        task: asyncio.Task[None],
+    ) -> None:
+        """Forget a finished task, but only if it is still the current one."""
+        if self._artwork_tasks.get(key) is task:
+            self._artwork_tasks.pop(key, None)
+            self._artwork_pending.pop(key, None)
+
+    async def _async_send_artwork(
+        self,
+        entry: ConfigEntry,
+        card_id: str,
+        entity_id: str,
+        identity: str,
+    ) -> None:
+        """Fetch and push the artwork for the candidate identity."""
+        key = (entry.entry_id, card_id)
+        try:
+            artwork = await media.async_get_artwork(
+                self.hass,
+                entity_id,
+                identity=identity,
+            )
+            if artwork is None or self._artwork.get(key) == artwork.key:
+                return
+            session = self.session_for_entry(entry.entry_id)
+            if session is None:
+                return
+            self._send_media_frames(session, card_id, artwork)
+            self._artwork[key] = artwork.key
+        except Exception:  # never surface card art as a task error
+            _LOGGER.debug("Artwork delivery failed for %s", entry.entry_id)
+
+    def _send_media_frames(
+        self,
+        session: PanelSession,
+        card_id: str,
+        artwork: media.Artwork,
+    ) -> None:
+        """Stream one artwork image as sequential, base64-encoded chunks."""
+        key = (session.entry.entry_id, card_id)
+        stream = self._artwork_streams.get(key, 0)
+        chunks = media.split_chunks(artwork.data)
+        for seq, chunk in enumerate(chunks):
+            session.connection.send_message(
+                {
+                    "type": const.TYPE_MEDIA,
+                    "card": card_id,
+                    "stream": stream,
+                    "seq": seq,
+                    "last": seq == len(chunks) - 1,
+                    "mime": artwork.mime,
+                    "data": base64.b64encode(chunk).decode("ascii"),
+                }
+            )
+        self._artwork_streams[key] = stream + 1
+
+    def _unload_artwork(self, entry_id: str) -> None:
+        """Stop artwork fetches and forget sent identities for a panel.
+
+        The cache is cleared on every card (re)configuration and on
+        unload, so a freshly connected panel always receives its art.
+        """
+        for key, task in list(self._artwork_tasks.items()):
+            if key[0] == entry_id:
+                task.cancel()
+                self._artwork_tasks.pop(key, None)
+        for cache in (self._artwork, self._artwork_streams, self._artwork_pending):
+            for key in [key for key in cache if key[0] == entry_id]:
+                cache.pop(key, None)
+
     @callback
     def _tick_media_cards(
         self,
@@ -1594,6 +1730,9 @@ class SessionManager:
             session.entry,
             state.cards_payload(self.hass, session.entry, configs),
         )
+        for card in configs:
+            if card.component == "media_card" and card.entity == entity_id:
+                self._schedule_artwork(session.entry, card.id, entity_id)
 
     async def handle_card_action(
         self,
@@ -1628,6 +1767,34 @@ class SessionManager:
         control_domain = (
             control_entity.split(".", 1)[0] if control_entity is not None else None
         )
+
+        # Media transport buttons are direct card controls: they do not
+        # replace (or have to match) the card's configured tap action.
+        media_service = cards.media_service(action)
+        if media_service is not None:
+            if card.component != "media_card" or card.entity_domain != "media_player":
+                connection.send_error(
+                    msg["id"],
+                    websocket_api.const.ERR_INVALID_FORMAT,
+                    f"Card {card_id!r} is not a media player card",
+                )
+                return
+            try:
+                await hass.services.async_call(
+                    "media_player",
+                    media_service,
+                    {"entity_id": card.entity},
+                    blocking=True,
+                )
+            except HomeAssistantError as err:
+                connection.send_error(
+                    msg["id"],
+                    websocket_api.const.ERR_NOT_ALLOWED,
+                    str(err),
+                )
+                return
+            connection.send_result(msg["id"])
+            return
 
         if action == "set_temperature":
             if card.action != "popup" or card.popup != "heating":

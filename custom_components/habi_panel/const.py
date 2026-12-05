@@ -192,7 +192,14 @@ TYPE_ACTION: Final = "habi_panel/action"  # panel -> HA simple action
 TYPE_RELAY_STATE: Final = "habi_panel/relay_state"  # panel -> HA report
 TYPE_PRESENTATION: Final = "habi_panel/presentation"  # HA -> panel modes
 TYPE_DISMISS: Final = "habi_panel/dismiss"  # panel -> HA dismiss a rule
-TYPE_MEDIA: Final = "habi_panel/media"  # later
+TYPE_MEDIA: Final = "habi_panel/media"  # HA -> panel artwork chunks
+
+# Media artwork is JPEG, resized to fit within a 320x320 square and sent
+# in raw chunks no larger than 6 KiB (before base64). The panel and the
+# integration must agree on these caps.
+MEDIA_CHUNK_BYTES: Final = 6144
+MEDIA_IMAGE_MAX: Final = 320
+MEDIA_MIME: Final = "image/jpeg"
 
 # ---------------------------------------------------------------------------
 # Error codes for our commands (the panel keys its behaviour off these).
